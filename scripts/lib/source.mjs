@@ -75,8 +75,8 @@ export function openContentSource({ game, zip, defaultZip }) {
     const root = resolve(game)
     if (!existsSync(root)) fail(`No such folder: ${root}`)
     // Accept either the Half-Life root or the cstrike folder itself.
-    const candidate = existsSync(join(root, 'cstrike')) ? root : resolve(root, '..')
-    if (!existsSync(join(candidate, 'cstrike'))) {
+    const candidate = existsSync(join(root, 'valve')) || existsSync(join(root, 'cstrike')) ? root : resolve(root, '..')
+    if (!existsSync(join(candidate, 'valve')) && !existsSync(join(candidate, 'cstrike'))) {
       fail(
         `${root} does not look like a Counter-Strike install.\n` +
           'Point --game at the folder that contains "cstrike" (e.g. .../steamapps/common/Half-Life).'

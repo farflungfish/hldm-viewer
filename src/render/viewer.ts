@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { buildMapScene, type BuiltMap } from '../bsp/scene.ts'
+import { Wad } from '../bsp/miptex.ts'
 import { parseBsp } from '../bsp/parser.ts'
 import { buildHull, traceLine, type Hull } from '../bsp/trace.ts'
 import { threeToQuake } from './coords.ts'
@@ -105,6 +106,14 @@ export class Viewer {
     }
     const bytes = new Uint8Array(await response.arrayBuffer())
     const bsp = parseBsp(bytes)
+
+    if (bsp.textures.some(texture => texture.name && !texture.pixels)) {
+      const response = await fetch(`${this.options.assetBaseUrl}/maps/${encodeURIComponent(mapName)}.wad`)
+      if (response.ok) {
+        const wad = new Wad(new Uint8Array(await response.arrayBuffer()))
+        bsp.textures = bsp.textures.map(texture => texture.pixels ? texture : wad.get(texture.name) ?? texture)
+      }
+    }
 
     this.map?.dispose()
     this.map = buildMapScene(bsp)

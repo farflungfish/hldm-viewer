@@ -427,8 +427,9 @@ for (const player of replay.players) {
   if (!p.present) continue
   if (MODE === 'eye' && player.slot === subject.slot) continue
 
-  const modelPath = replay.models.get(p.modelIndex)
-  const data = modelPath ? loadModel(modelPath) : null
+  const skin = /^[a-z0-9_-]+$/i.test(player.model) ? `models/player/${player.model}/${player.model}.mdl` : null
+  const modelPath = replay.gameDir === 'valve' ? skin : replay.models.get(p.modelIndex)
+  const data = (modelPath && loadModel(modelPath)) || (replay.gameDir === 'valve' && loadModel('models/player.mdl'))
   if (!data) continue
 
   const instance = new StudioInstance(data)

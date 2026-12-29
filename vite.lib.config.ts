@@ -11,6 +11,7 @@ export default defineConfig({
   build: {
     target: 'es2022',
     outDir: 'dist-lib',
+    copyPublicDir: false,
     emptyOutDir: true,
     lib: {
       entry: 'src/embed/index.ts',

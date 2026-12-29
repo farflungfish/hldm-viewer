@@ -40,7 +40,7 @@ async function open(source: DemoSource, label: string): Promise<void> {
     })
   }
 
-  document.title = `${label} — CS Viewer`
+  document.title = `${label} — HLDM Viewer`
   await viewer.load(source)
 }
 

@@ -262,11 +262,12 @@ export class PlayerActor {
    */
   private userinfoModel(): string | null {
     const name = this.player.model
-    return name ? `models/player/${name}/${name}.mdl` : null
+    return /^[a-z0-9_-]+$/i.test(name) ? `models/player/${name}/${name}.mdl` : null
   }
 
   /** Team at `time`, preferring the model actually worn in that frame. */
   teamAtTime(time: number, modelIndex: number): number {
+    if (this.replay.gameDir === 'valve') return teamAt(this.player, time)
     const path = this.replay.models.get(modelIndex)
     if (path) {
       const folder = path.split('/').slice(-2, -1)[0]
@@ -435,11 +436,17 @@ export class PlayerActor {
   }
 
   private ensureModel(modelIndex: number): void {
-    const path = this.replay.models.get(modelIndex) ?? this.userinfoModel()
+    const halfLife = this.replay.gameDir === 'valve'
+    const path = halfLife
+      ? this.userinfoModel() ?? 'models/player.mdl'
+      : this.replay.models.get(modelIndex) ?? this.userinfoModel()
     if (!path || path === this.currentModelPath) return
     this.currentModelPath = path
 
-    void this.library.load(path).then((data) => {
+    void this.library.load(path).then(async (data) => {
+      if (!data && halfLife && path !== 'models/player.mdl' && this.currentModelPath === path) {
+        data = await this.library.load('models/player.mdl')
+      }
       if (!data || this.currentModelPath !== path) return
       if (this.instance) {
         this.body.remove(this.instance.root)

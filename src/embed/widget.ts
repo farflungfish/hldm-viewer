@@ -184,6 +184,7 @@ export class CsViewer {
 
     const parsed = await this.decode(bytes)
     this.replay = {
+      gameDir: parsed.gameDir,
       mapName: parsed.mapName,
       hostName: parsed.hostName,
       duration: parsed.duration,
@@ -446,7 +447,7 @@ export class CsViewer {
     for (const [team, label, className] of [
       [TEAM_T, 'Terrorists', 't'],
       [TEAM_CT, 'Counter-Terrorists', 'ct'],
-      [0, 'Unassigned', '']
+      [0, this.replay.gameDir === 'valve' ? 'Players' : 'Unassigned', '']
     ] as const) {
       const members = groups.get(team)
       if (!members?.length) continue

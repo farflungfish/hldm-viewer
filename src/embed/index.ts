@@ -10,7 +10,7 @@
  */
 import { CsViewer, type CsViewerOptions } from './widget.ts'
 
-export { CsViewer }
+export { CsViewer, createCsViewer as createHldmViewer }
 export type {
   CsViewerOptions,
   CsViewerEvents,

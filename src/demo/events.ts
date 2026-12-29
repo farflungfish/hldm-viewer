@@ -15,6 +15,15 @@
  * Fire sounds per event script. Where the game picks at random between takes,
  * all of them are listed and one is chosen deterministically — see `pick`.
  */
+const HALF_LIFE_SOUNDS: Record<string, string[]> = {
+  glock1: ['pl_gun3.wav'], glock2: ['pl_gun3.wav'],
+  shotgun1: ['sbarrel1.wav'], shotgun2: ['dbarrel1.wav'],
+  mp5: ['hks1.wav', 'hks2.wav'], mp52: ['glauncher.wav', 'glauncher2.wav'],
+  python: ['357_shot1.wav', '357_shot2.wav'], crowbar: ['cbar_miss1.wav'],
+  crossbow1: ['xbow_fire1.wav'], crossbow2: ['xbow_fire1.wav'],
+  rpg: ['rocketfire1.wav']
+}
+
 const FIRE_SOUNDS: Record<string, string[]> = {
   ak47: ['ak47-1.wav', 'ak47-2.wav'],
   aug: ['aug-1.wav'],
@@ -60,10 +69,10 @@ const SILENT = new Set(['createsmoke'])
  * `seed` chooses between alternate takes; passing something derived from the
  * cue keeps playback identical every time the same demo is watched.
  */
-export function soundForEvent(script: string, seed: number): string | null {
+export function soundForEvent(script: string, seed: number, gameDir = 'cstrike'): string | null {
   const name = script.replace(/^events\//, '').replace(/\.sc$/, '')
   if (SILENT.has(name)) return null
-  const takes = FIRE_SOUNDS[name]
+  const takes = (gameDir === 'valve' ? HALF_LIFE_SOUNDS : FIRE_SOUNDS)[name]
   if (!takes) return null
   return `weapons/${takes[takes.length === 1 ? 0 : Math.abs(Math.trunc(seed)) % takes.length]}`
 }

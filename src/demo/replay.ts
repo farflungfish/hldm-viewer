@@ -66,6 +66,7 @@ export function teamAt(player: ReplayPlayer, time: number): number {
 }
 
 export interface Replay {
+  gameDir: string
   mapName: string
   hostName: string
   /** Playback length in seconds. */
@@ -273,7 +274,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
         case 'DeathMsg': {
           const attacker = r.u8()
           const victim = r.u8()
-          const headshot = r.u8() !== 0
+          const headshot = header.gameDir.toLowerCase() === 'cstrike' && r.u8() !== 0
           const weapon = r.str()
           kills.push({
             time: frameTime,
@@ -356,7 +357,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     onEvent: (cue: EventCue) => {
       const script = eventNames.get(cue.index)
       // Seeded from the cue so the same demo always sounds the same.
-      const path = script ? soundForEvent(script, frameTime * 1000 + cue.packetIndex) : null
+      const path = script ? soundForEvent(script, frameTime * 1000 + cue.packetIndex, header.gameDir.toLowerCase()) : null
       if (!path) return
       sounds.push({
         time: frameTime + cue.delay,
@@ -374,15 +375,13 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
       })
     },
     onUserInfo: (slot: number, raw: string) => {
-      if (!raw) {
-        identities.delete(slot)
-        return
-      }
+      // Keep the recorded identity when a disconnect clears the live slot.
+      if (!raw) return
       const info = parseInfoString(raw)
       identities.set(slot, {
         name: info.name ?? `Player ${slot}`,
         steamId: info['*sid'] ?? '',
-        model: info.model ?? 'terror',
+        model: info.model ?? (header.gameDir === 'valve' ? '' : 'terror'),
         hltv: info['*hltv'] === '1'
       })
     },
@@ -444,6 +443,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   onProgress?.({ fraction: 1, stage: 'Ready' })
 
   return {
+    gameDir: header.gameDir.toLowerCase(),
     mapName: header.mapName,
     hostName,
     duration,

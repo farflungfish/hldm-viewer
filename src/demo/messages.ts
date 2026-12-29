@@ -254,7 +254,7 @@ function readServerMessage(r: ByteReader, type: number, state: ParserState, sink
       r.u32() // user id
       const info = r.str()
       r.skip(16) // CD key hash
-      sink.onUserInfo?.(slot, info)
+      sink.onUserInfo?.(slot + 1, info) // userinfo is zero-based; entity numbers start at one
       return
     }
 

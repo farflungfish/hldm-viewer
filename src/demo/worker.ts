@@ -27,6 +27,7 @@ export type WorkerResponse =
   | { type: 'progress'; fraction: number; stage: string }
   | {
       type: 'done'
+      gameDir: string
       mapName: string
       hostName: string
       duration: number
@@ -68,6 +69,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     post(
       {
         type: 'done',
+        gameDir: replay.gameDir,
         mapName: replay.mapName,
         hostName: replay.hostName,
         duration: replay.duration,

@@ -1,7 +1,7 @@
 {
-  "name": "cs-viewer",
+  "name": "hldm-viewer",
   "version": "1.0.0",
-  "description": "Third-person browser viewer for Counter-Strike 1.6 / GoldSrc demo (.dem) recordings",
+  "description": "Browser replay viewer for Half-Life Deathmatch HLTV recordings",
   "type": "module",
   "scripts": {
     "assets": "node scripts/extract-assets.mjs",
@@ -35,9 +35,9 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Elkhan-Isayev/cs-viewer.git"
+    "url": "git+https://github.com/farflungfish/hldm-viewer.git"
   },
-  "homepage": "https://github.com/Elkhan-Isayev/cs-viewer",
+  "homepage": "https://github.com/farflungfish/hldm-viewer",
   "main": "dist-lib/cs-viewer.umd.cjs",
   "module": "dist-lib/cs-viewer.js",
   "types": "dist-lib/types/embed/index.d.ts",

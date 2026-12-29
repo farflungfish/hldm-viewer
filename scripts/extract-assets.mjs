@@ -26,7 +26,7 @@ const readOption = (flag) => {
 
 const maps = args.includes('--map')
   ? args.filter((a, i) => args[i - 1] === '--map')
-  : ['de_inferno']
+  : ['bounce']
 
 const zip = openContentSource({
   game: readOption('--game'),
@@ -142,8 +142,8 @@ console.log('\nMaps:')
 /** @type {Map<string, string[]>} map name -> textures it needs from a WAD */
 const mapNeeds = new Map()
 for (const map of maps) {
-  const entry = `cstrike/maps/${map}.bsp`
-  if (!zip.has(entry)) {
+  const entry = ['valve', 'cstrike'].map(root => `${root}/maps/${map}.bsp`).find(path => zip.has(path))
+  if (!entry) {
     console.error(`  ${map}: not found in archive — skipping`)
     continue
   }
@@ -205,7 +205,8 @@ for (const [map, { needed, wads }] of mapNeeds) {
 }
 
 console.log('\nPlayer models:')
-for (const name of zip.list((n) => /^cstrike\/models\/player\/[^/]+\/[^/]+\.mdl$/.test(n))) {
+if (zip.has('valve/models/player.mdl')) emit('models/player.mdl', zip.read('valve/models/player.mdl'))
+for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/player\/[^/]+\/[^/]+\.mdl$/.test(n))) {
   const parts = name.split('/')
   const folder = parts[parts.length - 2]
   const file = parts[parts.length - 1]
@@ -217,7 +218,7 @@ for (const name of zip.list((n) => /^cstrike\/models\/player\/[^/]+\/[^/]+\.mdl$
 // Weapon models. `p_*` are the ones held in a player's hands, and are what the
 // demo's `weaponmodel` field actually points at; `w_*` are the dropped pickups.
 console.log('\nWeapon models:')
-for (const name of zip.list((n) => /^cstrike\/models\/[pw]_[a-z0-9_]+\.mdl$/.test(n))) {
+for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/[pw]_[a-z0-9_]+\.mdl$/.test(n))) {
   emit(`models/${name.split('/').pop()}`, zip.read(name))
 }
 
