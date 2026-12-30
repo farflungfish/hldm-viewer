@@ -312,7 +312,8 @@ export class StudioInstance {
     gaitFrame: number,
     blend = 0.5,
     controllers: readonly number[] = EMPTY_CONTROLLERS,
-    playbackDelta?: number
+    playbackDelta?: number,
+    blendSeconds = POSE_BLEND_SECONDS
   ): void {
     const { mdl } = this.data
     const upper = mdl.sequences[sequence] ?? mdl.sequences[0]
@@ -326,11 +327,11 @@ export class StudioInstance {
       }
     } else if (this.transition) {
       this.transition.elapsed += playbackDelta
-      if (this.transition.elapsed >= POSE_BLEND_SECONDS) this.transition = undefined
+      if (this.transition.elapsed >= blendSeconds) this.transition = undefined
     }
     this.lastClips = playbackDelta === undefined ? undefined : { sequence, gaitSequence }
     const transition = this.transition
-    const oldWeight = transition ? 1 - THREE.MathUtils.smoothstep(transition.elapsed, 0, POSE_BLEND_SECONDS) : 0
+    const oldWeight = transition ? 1 - THREE.MathUtils.smoothstep(transition.elapsed, 0, blendSeconds) : 0
 
     for (let i = 0; i < mdl.bones.length; i++) {
       const useGait = !this.isTorso[i] && lower !== undefined && gaitSequence > 0

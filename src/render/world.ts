@@ -6,6 +6,8 @@ import { ModelLibrary, type PlayerActor } from './players.ts'
 import { quakeToVector } from './coords.ts'
 
 const Z_UP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
+const cyclicDelta = (from: number, to: number, period: number): number =>
+  THREE.MathUtils.euclideanModulo(to - from + period / 2, period) - period / 2
 
 export class WorldEntities {
   readonly root = new THREE.Group()
@@ -72,13 +74,21 @@ export class WorldEntities {
       if (model.root.parent !== this.root) this.root.add(model.root)
       model.root.visible = true
       quakeToVector(interpolate(x, 1), interpolate(y, 2), interpolate(z, 3), model.root.position)
-      model.root.rotation.set(0, THREE.MathUtils.degToRad(yaw), -THREE.MathUtils.degToRad(pitch), 'YXZ')
+      const smoothYaw = mix ? yaw + cyclicDelta(yaw, track.data[next + 4], 360) * mix : yaw
+      const smoothPitch = mix ? pitch + cyclicDelta(pitch, track.data[next + 7], 360) * mix : pitch
+      model.root.rotation.set(0, THREE.MathUtils.degToRad(smoothYaw), -THREE.MathUtils.degToRad(smoothPitch), 'YXZ')
       model.root.quaternion.multiply(Z_UP)
-      const previous = this.lastPose.get(model)
-      if (previous?.sequence === sequence && previous.frame === frame) continue
-      this.lastPose.set(model, { sequence, frame })
       const clip = model.sequenceInfo[sequence]
-      model.applyPose(sequence, frame / 255 * ((clip?.frameCount ?? 1) - 1), 0, 0)
+      const looping = ((clip?.flags ?? 0) & 1) !== 0
+      const nextFrame = track.data[next + 8]
+      const frameDelta = mix && track.data[next + 5] === sequence
+        ? looping ? cyclicDelta(frame, nextFrame, 256) : nextFrame - frame : 0
+      const phase = frame + frameDelta * mix
+      const normalized = looping ? THREE.MathUtils.euclideanModulo(phase, 256) / 256 : phase / 255
+      const previous = this.lastPose.get(model)
+      if (previous?.sequence === sequence && previous.frame === normalized) continue
+      this.lastPose.set(model, { sequence, frame: normalized })
+      model.applyPose(sequence, normalized * ((clip?.frameCount ?? 1) - 1), 0, 0)
     }
   }
 
