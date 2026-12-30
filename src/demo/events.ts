@@ -21,7 +21,7 @@ const HALF_LIFE_SOUNDS: Record<string, string[]> = {
   mp5: ['hks1.wav', 'hks2.wav'], mp52: ['glauncher.wav', 'glauncher2.wav'],
   python: ['357_shot1.wav', '357_shot2.wav'], crowbar: ['cbar_miss1.wav'],
   crossbow1: ['xbow_fire1.wav'], crossbow2: ['xbow_fire1.wav'],
-  rpg: ['rocketfire1.wav']
+  rpg: ['rocketfire1.wav'], gauss: ['gauss2.wav']
 }
 
 const FIRE_SOUNDS: Record<string, string[]> = {

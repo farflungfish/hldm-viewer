@@ -53,6 +53,7 @@ export class ReplayAudio {
   private cues: SoundEvent[] = []
   /** Index of the next cue to consider; playback is a walk over `cues`. */
   private cursor = 0
+  private preloadCursor = 0
   private lastTime = 0
   /** Last emission of each `sample|entity` pair, to collapse retriggers. */
   private readonly lastPlayed = new Map<string, number>()
@@ -107,6 +108,8 @@ export class ReplayAudio {
       else high = mid
     }
     this.cursor = low
+    this.preloadCursor = low
+    this.preload(time)
   }
 
   /**
@@ -128,6 +131,7 @@ export class ReplayAudio {
       return
     }
 
+    this.preload(time)
     this.updateListener(camera)
 
     while (this.cursor < this.cues.length && this.cues[this.cursor].time <= time) {
@@ -156,6 +160,13 @@ export class ReplayAudio {
     }
 
     this.lastTime = time
+  }
+
+  private preload(time: number): void {
+    while (this.preloadCursor < this.cues.length && this.cues[this.preloadCursor].time <= time + 4) {
+      const { path } = this.cues[this.preloadCursor++]
+      if (!this.buffers.has(path)) void this.load(path)
+    }
   }
 
   private updateListener(camera: THREE.Camera): void {
@@ -227,7 +238,7 @@ export class ReplayAudio {
   }
 
   private async load(path: string): Promise<void> {
-    if (this.pending.has(path)) return
+    if (this.pending.has(path) || !/^[a-z0-9_/-]+\.wav$/i.test(path)) return
     this.pending.add(path)
     try {
       const response = await fetch(`${this.baseUrl}/sound/${path}`)

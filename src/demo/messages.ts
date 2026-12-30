@@ -112,6 +112,9 @@ export interface EventCue {
    */
   packetIndex: number
   origin: [number, number, number] | null
+  angles: [number, number, number] | null
+  primary: boolean
+  stop: boolean
   /** Seconds the client should wait before playing it. */
   delay: number
 }
@@ -147,6 +150,7 @@ export interface MessageSink {
   onDirector?(payload: Uint8Array): void
   onSound?(sound: SoundCue): void
   onEvent?(event: EventCue): void
+  onTempEffect?(type: number, payload: Uint8Array): void
   /** Diagnostics: fired for every message with the byte range it consumed. */
   onMessage?(type: number, start: number, end: number): void
 }
@@ -302,7 +306,7 @@ function readServerMessage(r: ByteReader, type: number, state: ParserState, sink
       return
 
     case SVC.TEMPENTITY:
-      readTempEntity(r)
+      readTempEntity(r, sink)
       return
 
     case SVC.SETPAUSE:
@@ -530,6 +534,10 @@ function readEvents(r: ByteReader, state: ParserState, sink: MessageSink): void 
       entity: at('entindex'),
       packetIndex,
       origin: hasOrigin ? [at('origin[0]'), at('origin[1]'), at('origin[2]')] : null,
+      angles: args && ("angles[0]" in args || "angles[1]" in args || "angles[2]" in args)
+        ? [at("angles[0]"), at("angles[1]"), at("angles[2]")] : null,
+      primary: Boolean(at("bparam1")),
+      stop: Boolean(at("bparam2")),
       delay
     })
   }
@@ -691,7 +699,7 @@ const TEMP_ENTITY_SIZES: Record<number, number> = {
 const TE_BSPDECAL = 13
 const TE_TEXTMESSAGE = 29
 
-function readTempEntity(r: ByteReader): void {
+function readTempEntity(r: ByteReader, sink: MessageSink): void {
   const type = r.u8()
 
   if (type === TE_BSPDECAL) {
@@ -715,5 +723,6 @@ function readTempEntity(r: ByteReader): void {
   if (size === undefined) {
     throw new Error(`Unknown temp entity type ${type}`)
   }
-  r.skip(size)
+  const payload = r.slice(size)
+  sink.onTempEffect?.(type, payload)
 }

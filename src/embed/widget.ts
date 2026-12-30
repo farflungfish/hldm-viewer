@@ -195,6 +195,7 @@ export class CsViewer {
       })),
       models: new Map(parsed.models),
       world: new Map(parsed.world.map(([index, track]) => [index, deserializeTrack(track)])),
+      effects: parsed.effects,
       kills: parsed.kills,
       chat: parsed.chat,
       rounds: parsed.rounds,
@@ -219,6 +220,7 @@ export class CsViewer {
     this.ui.controls.hidden = !this.options.controls
 
     this.time = Math.min(Math.max(this.options.startTime, 0), this.replay.duration)
+    this.viewer.audio.seek(this.time)
     this.lastTick = performance.now()
     this.syncTransport(true)
     this.viewer.start(() => this.tick())
@@ -257,6 +259,7 @@ export class CsViewer {
   seek(seconds: number): void {
     if (!this.replay) return
     this.time = Math.min(Math.max(seconds, 0), this.replay.duration)
+    this.viewer.audio.seek(this.time)
     // A seek is a cut, not a move: don't sweep the camera across the map.
     this.viewer.rig.reframe()
     this.syncTransport(true)

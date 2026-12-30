@@ -41,8 +41,13 @@ export interface StudioModelData {
  * Builds the shared, immutable part of a model: geometry, textures and the
  * bone hierarchy. Instances share all of it.
  */
-export function buildStudioModel(bytes: Uint8Array): StudioModelData {
+export function buildStudioModel(bytes: Uint8Array, textureBytes?: Uint8Array): StudioModelData {
   const mdl = parseMdl(bytes)
+  if (!mdl.textures.length && textureBytes) {
+    const companion = parseMdl(textureBytes)
+    mdl.textures = companion.textures
+    mdl.skinFamilies = companion.skinFamilies
+  }
   const view = new DataView(mdl.bytes.buffer, mdl.bytes.byteOffset, mdl.bytes.byteLength)
 
   const positions: number[] = []

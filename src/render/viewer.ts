@@ -9,6 +9,7 @@ import type { Replay, ReplayPlayer } from '../demo/replay.ts'
 import { CameraRig, type CameraMode } from './cameraRig.ts'
 import { createPose, ModelLibrary, PlayerActor, samplePlayer, type PlayerPose } from './players.ts'
 import { StudioInstance } from '../mdl/model.ts'
+import { ReplayEffects } from './effects.ts'
 import { WorldEntities } from './world.ts'
 import { ReplayAudio } from './audio.ts'
 
@@ -35,6 +36,7 @@ export class Viewer {
   private readonly renderer: THREE.WebGLRenderer
   private readonly library: ModelLibrary
   private readonly world: WorldEntities
+  private readonly effects: ReplayEffects
   private readonly viewScene = new THREE.Scene()
   private readonly viewCamera = new THREE.PerspectiveCamera(66, 1, 0.5, 140)
   private viewWeapon: StudioInstance | undefined
@@ -88,7 +90,8 @@ export class Viewer {
 
     this.library = new ModelLibrary(options.assetBaseUrl)
     this.world = new WorldEntities(this.library)
-    this.scene.add(this.world.root)
+    this.effects = new ReplayEffects(options.assetBaseUrl)
+    this.scene.add(this.world.root, this.effects.root)
     this.viewScene.add(new THREE.AmbientLight(0xffffff, 1.4))
     this.audio = new ReplayAudio({ baseUrl: options.assetBaseUrl, volume: options.volume })
     this.rig = new CameraRig(this.aspect)
@@ -174,6 +177,7 @@ export class Viewer {
     this.actors.clear()
 
     this.replay = replay
+    this.effects.prepare(replay)
     this.weaponShots = replay.sounds.filter(cue => /^weapons\/(rocketfire1|pl_gun3|hks[12]|[sd]barrel1|357_shot[12]|xbow_fire1|gauss2)\.wav$/.test(cue.path))
     for (const path of replay.models.values()) {
       if (replay.gameDir === "valve" && /^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade)\.mdl$/i.test(path)) {
@@ -318,6 +322,7 @@ export class Viewer {
     this.rig.update(followTarget)
     // Keep the backdrop centred on the camera so it never moves relative to it.
     if (this.sky) this.sky.mesh.position.copy(this.rig.camera.position)
+    if (this.replay) this.effects.update(this.replay, this.hull, time)
     this.renderer.render(this.scene, this.rig.camera)
     this.renderViewWeapon(time, this.rig.mode === 'eye' ? followed : undefined)
 
@@ -394,6 +399,7 @@ export class Viewer {
     this.disposed = true
     this.stop()
     this.world.dispose()
+    this.effects.dispose()
     this.viewWeapon?.dispose()
     this.map?.dispose()
     this.sky?.dispose()

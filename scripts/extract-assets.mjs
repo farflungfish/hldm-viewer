@@ -210,16 +210,15 @@ for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/player\/[^/]+\/[
   const parts = name.split('/')
   const folder = parts[parts.length - 2]
   const file = parts[parts.length - 1]
-  // Skip the high-definition variants and per-model texture files (`*T.mdl`).
-  if (file !== `${folder}.mdl`) continue
-  emit(`models/player/${folder}/${file}`, zip.read(name))
+
+  emit(`models/player/${folder}/${file}`.toLowerCase(), zip.read(name))
 }
 
 // Weapon models. `p_*` are the ones held in a player's hands, and are what the
 // demo's `weaponmodel` field actually points at; `w_*` are the dropped pickups.
 console.log('\nWeapon models:')
 for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/(?:[pvw]_[a-z0-9_]+|rpgrocket|grenade)\.mdl$/i.test(n))) {
-  emit(`models/${name.split('/').pop()}`, zip.read(name))
+  emit(`models/${name.split('/').pop()}`.toLowerCase(), zip.read(name))
 }
 
 // Sounds. Demos reference these by the path the server precached, so the
@@ -228,6 +227,12 @@ for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/(?:[pvw]_[a-z0-9
 // which the viewer never plays, and `vox`/`fvox` are Half-Life's announcer —
 // together two thirds of the bytes and none of the gunfire.
 const SKIP_SOUND_DIRS = /^(ambience|music|storm|vox|fvox)\//
+console.log('\nEffect sprites:')
+for (const root of ['valve', 'cstrike']) {
+  for (const name of zip.list(n => n.startsWith(`${root}/sprites/`) && /\.spr$/i.test(n))) {
+    emit(name.slice(root.length + 1).toLowerCase(), zip.read(name), true)
+  }
+}
 console.log('\nSounds:')
 const soundsSeen = new Set()
 let soundBytes = 0

@@ -184,11 +184,27 @@ export class ModelLibrary {
   }
 
   load(path: string): Promise<StudioModelData | null> {
+    if (!/^models\/[a-z0-9_/-]+\.mdl$/i.test(path)) return Promise.resolve(null)
     let pending = this.cache.get(path)
     if (!pending) {
       pending = fetch(`${this.baseUrl}/${path}`)
-        .then((response) => (response.ok ? response.arrayBuffer() : Promise.reject(new Error(String(response.status)))))
-        .then((buffer) => buildStudioModel(new Uint8Array(buffer)))
+        .then(async response => {
+          const lower = path.toLowerCase()
+          if (!response.ok && lower !== path) response = await fetch(`${this.baseUrl}/${lower}`)
+          if (!response.ok) throw new Error(String(response.status))
+          return response.arrayBuffer()
+        })
+        .then(async buffer => {
+          let textures: Uint8Array | undefined
+          // Studio v10 models with zero embedded textures use a sibling T.mdl.
+          if (buffer.byteLength >= 184 && new DataView(buffer).getInt32(180, true) === 0) {
+            const stem = path.toLowerCase().slice(0, -4)
+            let response = await fetch(`${this.baseUrl}/${stem}t.mdl`)
+            if (!response.ok) response = await fetch(`${this.baseUrl}/${stem}T.mdl`)
+            if (response.ok) textures = new Uint8Array(await response.arrayBuffer())
+          }
+          return buildStudioModel(new Uint8Array(buffer), textures)
+        })
         .catch((error) => {
           console.warn(`Could not load model ${path}:`, error.message)
           return null

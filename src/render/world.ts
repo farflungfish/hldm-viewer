@@ -26,7 +26,7 @@ export class WorldEntities {
       const index = track.data[at]
       const path = replay.models.get(index)
       if (!path) continue
-      const [x, y, z, yaw, sequence, effects] = track.data.subarray(at + 1, at + 7)
+      const [x, y, z, yaw, sequence, effects, pitch, frame] = track.data.subarray(at + 1, at + 9)
       const next = at + track.stride
       const span = track.times[i + 1] - track.times[i]
       const mix = track.data[next] === index && span > 0 && span < 1
@@ -49,9 +49,10 @@ export class WorldEntities {
       }
       model.root.visible = true
       quakeToVector(interpolate(x, 1), interpolate(y, 2), interpolate(z, 3), model.root.position)
-      model.root.rotation.set(0, THREE.MathUtils.degToRad(yaw), 0)
+      model.root.rotation.set(0, THREE.MathUtils.degToRad(yaw), -THREE.MathUtils.degToRad(pitch), 'YXZ')
       model.root.quaternion.multiply(Z_UP)
-      model.applyPose(sequence, 0, 0, 0)
+      const clip = model.sequenceInfo[sequence]
+      model.applyPose(sequence, frame / 255 * ((clip?.frameCount ?? 1) - 1), 0, 0)
     }
   }
 

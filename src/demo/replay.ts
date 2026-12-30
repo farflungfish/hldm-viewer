@@ -12,6 +12,7 @@ import {
   type SoundCue,
   type UserMessageDef
 } from './messages.ts'
+import { decodeTempEffect, type ReplayEffect } from './effects.ts'
 import { soundForEvent } from './events.ts'
 import { SampleTrack } from './track.ts'
 import { FrameType, type ChatLine, type KillEvent, type RoundMarker } from './types.ts'
@@ -75,6 +76,7 @@ export interface Replay {
   /** Precache index -> model path. */
   models: Map<number, string>
   world: Map<number, SampleTrack>
+  effects: ReplayEffect[]
   kills: KillEvent[]
   chat: ChatLine[]
   rounds: RoundMarker[]
@@ -177,6 +179,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   const soundNames = new Map<number, string>()
   const eventNames = new Map<number, string>()
   const sounds: SoundEvent[] = []
+  const effects: ReplayEffect[] = []
   const live = new Map<number, LiveEntity>()
   /** Entity numbers of the current packet, ascending — see `applyUpdates`. */
   const packetOrder: number[] = []
@@ -240,14 +243,15 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
       else if (update.entityIndex > state.maxPlayers && header.gameDir === 'valve') {
         const v = entity.values
         const model = num(v.modelindex)
-        if (!models.get(model)?.match(/^(?:\*\d+|models\/[a-z0-9_/-]+\.mdl)$/i)) {
+        if (!models.get(model)?.match(/^(?:\*\d+|models\/[a-z0-9_/-]+\.mdl|sprites\/laserdot\.spr)$/i)) {
           world.get(update.entityIndex)?.push(frameTime, [0])
           continue
         }
         let track = world.get(update.entityIndex)
-        if (!track) world.set(update.entityIndex, track = new SampleTrack(7))
+        if (!track) world.set(update.entityIndex, track = new SampleTrack(10))
         track.push(frameTime, [model, num(v['origin[0]']), num(v['origin[1]']), num(v['origin[2]']),
-          num(v['angles[1]']), num(v.sequence), num(v.effects)])
+          num(v['angles[1]']), num(v.sequence), num(v.effects), num(v['angles[0]']),
+          num(v.frame), num(v.renderamt, 255)])
       }
     }
 
@@ -374,8 +378,25 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
         pitch: cue.pitch / 100
       })
     },
+    onTempEffect: (type: number, payload: Uint8Array) => {
+      const effect = decodeTempEffect(type, payload)
+      if (!effect) return
+      effects.push({ ...effect, time: frameTime })
+      if (effect.kind === 'burst' && (effect.flags & 4) === 0) {
+        // TE_EXPLOSION generates this sample in the client, even without svc_sound.
+        const sample = 3 + Math.abs(Math.floor(frameTime * 1000)) % 3
+        sounds.push({ time: frameTime, path: `weapons/explode${sample}.wav`, entity: 0,
+          origin: effect.origin, volume: 1, pitch: 1 })
+      }
+    },
     onEvent: (cue: EventCue) => {
       const script = eventNames.get(cue.index)
+      const shooter = cue.entity || packetOrder[cue.packetIndex] || 0
+      if (header.gameDir === 'valve' && script === 'events/gauss.sc') {
+        if (cue.stop) return
+        effects.push({ kind: 'gauss', entity: shooter, origin: cue.origin, angles: cue.angles,
+          primary: cue.primary, time: frameTime + cue.delay })
+      }
       // Seeded from the cue so the same demo always sounds the same.
       const path = script ? soundForEvent(script, frameTime * 1000 + cue.packetIndex, header.gameDir.toLowerCase()) : null
       if (!path) return
@@ -388,7 +409,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
         // lands on someone carrying exactly that gun, against 21% for the
         // tempting `packetIndex + 1`. The rest is `weaponmodel` lagging a
         // switch, and shots from entities that are not players.
-        entity: cue.entity || packetOrder[cue.packetIndex] || 0,
+        entity: shooter,
         origin: cue.origin,
         volume: 1,
         pitch: 1
@@ -472,6 +493,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     players,
     models,
     world,
+    effects: effects.sort((a, b) => a.time - b.time),
     kills,
     chat,
     rounds,
