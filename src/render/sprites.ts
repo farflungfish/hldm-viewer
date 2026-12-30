@@ -109,7 +109,11 @@ export class ReplaySprites {
 
   draw(path: string, position: THREE.Vector3, frame: number, scale: number, opacity: number, color = 0xffffff): void {
     const sheet = this.sheets.get(path.toLowerCase())
-    if (!sheet || opacity <= 0 || scale <= 0) return
+    if (!sheet) {
+      this.preload(path)
+      return
+    }
+    if (opacity <= 0 || scale <= 0) return
     const texture = sheet.frames[Math.min(frame, sheet.frames.length - 1)]
     let sprite = this.pool[this.used]
     if (!sprite) {

@@ -98,6 +98,7 @@ export function nextFrameOffset(r: ByteReader, frame: FrameHeader): number {
     case FrameType.NetMsgStart:
     case FrameType.NetMsg: {
       const length = r.seek(at + NETMSG_INFO_SIZE).i32()
+      if (length < 0) throw new Error('Invalid demo network frame length')
       return at + NETMSG_INFO_SIZE + 4 + length
     }
     case FrameType.DemoStart:
@@ -114,11 +115,13 @@ export function nextFrameOffset(r: ByteReader, frame: FrameHeader): number {
       return at + 8
     case FrameType.Sound: {
       const sampleLength = r.seek(at + 4).i32()
+      if (sampleLength < 0) throw new Error('Invalid demo sound frame length')
       // channel + sample length + sample + attenuation, volume, flags, pitch
       return at + 8 + sampleLength + 16
     }
     case FrameType.DemoBuffer: {
       const length = r.seek(at).i32()
+      if (length < 0) throw new Error('Invalid demo buffer frame length')
       return at + 4 + length
     }
     default:

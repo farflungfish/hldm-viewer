@@ -82,6 +82,9 @@ const DEFAULTS = {
   keyboard: true
 }
 
+type DecodedReplay = Extract<WorkerResponse, { type: 'done' }>
+const LIVE_BUFFER_SECONDS = 2.5
+
 /**
  * The embeddable viewer.
  *
@@ -136,6 +139,9 @@ export class CsViewer {
   /** Volume to come back to when unmuting. */
   private mutedFrom = 0.7
   private resizeObserver: ResizeObserver | null = null
+  private liveWorker?: Worker
+  private cancelLiveDecode?: () => void
+  private live = false
 
   constructor(element: HTMLElement, options: CsViewerOptions = {}) {
     this.element = element
@@ -183,8 +189,48 @@ export class CsViewer {
     this.showError(null)
     this.setProgress(0, 'Decoding demo')
 
-    const parsed = await this.decode(bytes)
-    this.replay = {
+    return this.mountReplay(this.deserialize(await this.decode(bytes)))
+  }
+
+  /** Appends the next contiguous byte range from the current HLTV recording. */
+  async appendLive(bytes: ArrayBuffer, render = true): Promise<ReplaySummary | undefined> {
+    if (this.destroyed) throw new DOMException('Viewer destroyed', 'AbortError')
+    if (this.cancelLiveDecode) throw new Error('An HLTV chunk is already being decoded')
+    const worker = this.liveWorker ??= new DemoWorker()
+    const parsed = await new Promise<DecodedReplay | undefined>((resolve, reject) => {
+      this.cancelLiveDecode = () => reject(new DOMException('Viewer destroyed', 'AbortError'))
+      worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
+        if (data.type === 'done') resolve(data)
+        else if (data.type === 'pending') resolve(undefined)
+        else if (data.type === 'error') reject(new Error(data.message))
+      }
+      worker.onerror = event => reject(new Error(event.message || 'HLTV worker failed'))
+      worker.postMessage({ bytes, live: true, render }, [bytes])
+    }).finally(() => { this.cancelLiveDecode = undefined })
+    if (this.destroyed || !parsed) return undefined
+
+    const next = this.deserialize(parsed)
+    if (!this.live || !this.replay) {
+      this.live = true
+      this.ui.scrubber.disabled = true
+      this.ui.speed.disabled = true
+      return this.mountReplay(next)
+    }
+    const current = this.replay
+    const rosterChanged = current.players.length !== next.players.length ||
+      current.players.some((player, index) => player.slot !== next.players[index].slot || player.name !== next.players[index].name)
+    Object.assign(current, next)
+    this.viewer.setReplay(current, true)
+    if (rosterChanged) {
+      this.ui.matchMap.textContent = `${current.mapName} · ${current.players.length} players`
+      this.fillFollowSelect()
+    }
+    if (this.playing && this.time < this.liveEdge() - 4) this.seek(this.liveEdge())
+    return this.summary()
+  }
+
+  private deserialize(parsed: DecodedReplay): Replay {
+    return {
       gameDir: parsed.gameDir,
       mapName: parsed.mapName,
       skyName: parsed.skyName,
@@ -207,8 +253,13 @@ export class CsViewer {
       sounds: parsed.sounds
     }
 
-    this.setProgress(0.75, `Loading ${this.replay.mapName}`)
-    await this.viewer.loadMap(this.replay.mapName, this.replay.skyName)
+  }
+
+  private async mountReplay(replay: Replay): Promise<ReplaySummary> {
+    this.setProgress(0.75, `Loading ${replay.mapName}`)
+    await this.viewer.loadMap(replay.mapName, replay.skyName)
+    if (this.destroyed) throw new DOMException('Viewer destroyed', 'AbortError')
+    this.replay = replay
 
     this.setProgress(0.95, 'Preparing players')
     if (this.options.follow !== undefined) this.viewer.followSlot = this.options.follow
@@ -217,7 +268,7 @@ export class CsViewer {
 
     this.ui.matchMap.textContent = `${this.replay.mapName} · ${this.replay.players.length} players`
     this.ui.matchServer.textContent = this.replay.hostName
-    this.ui.duration.textContent = formatTime(this.replay.duration)
+    this.ui.duration.textContent = this.live ? 'Live' : formatTime(this.replay.duration)
     this.fillFollowSelect()
 
     this.ui.loading.hidden = true
@@ -225,7 +276,7 @@ export class CsViewer {
     this.ui.controls.hidden = !this.options.controls
     this.ui.fullscreen.hidden = !this.options.controls
 
-    this.time = Math.min(Math.max(this.options.startTime, 0), this.replay.duration)
+    this.time = this.live ? this.liveEdge() : Math.min(Math.max(this.options.startTime, 0), this.replay.duration)
     this.viewer.audio.seek(this.time)
     this.lastTick = performance.now()
     this.syncTransport(true)
@@ -241,6 +292,7 @@ export class CsViewer {
 
   play(): void {
     if (!this.replay || this.playing) return
+    if (this.live && this.time < this.liveEdge() - 1) this.seek(this.liveEdge())
     this.playing = true
     this.lastTick = performance.now()
     this.ui.play.textContent = '❚❚'
@@ -325,6 +377,8 @@ export class CsViewer {
   destroy(): void {
     if (this.destroyed) return
     this.destroyed = true
+    this.cancelLiveDecode?.()
+    this.liveWorker?.terminate()
     this.pause()
     this.viewer.dispose()
     this.resizeObserver?.disconnect()
@@ -373,9 +427,9 @@ export class CsViewer {
     return source
   }
 
-  private decode(bytes: ArrayBuffer): Promise<Extract<WorkerResponse, { type: 'done' }>> {
+  private decode(bytes: ArrayBuffer): Promise<DecodedReplay> {
     const worker = new DemoWorker()
-    return new Promise<Extract<WorkerResponse, { type: 'done' }>>((resolve, reject) => {
+    return new Promise<DecodedReplay>((resolve, reject) => {
       worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
         const message = event.data
         if (message.type === 'progress') {
@@ -383,7 +437,7 @@ export class CsViewer {
           this.emit('progress', { fraction: message.fraction * 0.7, stage: message.stage })
         } else if (message.type === 'done') {
           resolve(message)
-        } else {
+        } else if (message.type === 'error') {
           reject(new Error(message.message))
         }
       }
@@ -398,16 +452,20 @@ export class CsViewer {
       .finally(() => worker.terminate())
   }
 
+  private liveEdge(): number {
+    return Math.max(0, (this.replay?.duration ?? 0) - LIVE_BUFFER_SECONDS)
+  }
+
   private tick(): number {
     const now = performance.now()
     const delta = (now - this.lastTick) / 1000
     this.lastTick = now
 
     if (this.playing && this.replay) {
-      this.time += delta * this.rate
+      this.time += delta * (this.live ? 1 : this.rate)
       if (this.time >= this.replay.duration) {
         this.time = this.replay.duration
-        this.pause()
+        if (!this.live) this.pause()
       }
       this.syncTransport(false)
     }

@@ -6,11 +6,14 @@
  */
 import { parseReplay, type Replay } from './replay.ts'
 import { serializeTrack, type SerialTrack } from './track.ts'
+import { LiveReplayDecoder } from './live.ts'
 import type { ChatLine, KillEvent, RoundMarker } from './types.ts'
 import type { SoundEvent, TeamChange } from './replay.ts'
 
 export interface WorkerRequest {
   bytes: ArrayBuffer
+  live?: boolean
+  render?: boolean
 }
 
 export interface SerialPlayer {
@@ -25,6 +28,7 @@ export interface SerialPlayer {
 
 export type WorkerResponse =
   | { type: 'progress'; fraction: number; stage: string }
+  | { type: 'pending' }
   | {
       type: 'done'
       gameDir: string
@@ -46,16 +50,28 @@ export type WorkerResponse =
     }
   | { type: 'error'; message: string }
 
+let liveDecoder: LiveReplayDecoder | undefined
+
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   try {
+    const { bytes, live, render } = event.data
     let lastPosted = 0
-    const replay: Replay = parseReplay(new Uint8Array(event.data.bytes), (progress) => {
+    let replay: Replay | undefined
+    if (live) {
+      liveDecoder ??= new LiveReplayDecoder()
+      liveDecoder.push(new Uint8Array(bytes))
+      if (render) replay = liveDecoder.snapshot()
+    } else replay = parseReplay(new Uint8Array(bytes), (progress) => {
       // Throttle: posting on every chunk costs more than the parse itself.
       const now = performance.now()
       if (now - lastPosted < 80 && progress.fraction < 1) return
       lastPosted = now
       post({ type: 'progress', fraction: progress.fraction, stage: progress.stage })
     })
+    if (!replay) {
+      post({ type: 'pending' })
+      return
+    }
 
     const players: SerialPlayer[] = replay.players.map((player) => ({
       slot: player.slot,
@@ -64,13 +80,10 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       model: player.model,
       team: player.team,
       teamChanges: player.teamChanges,
-      track: serializeTrack(player.track)
+      track: serializeTrack(player.track, live)
     }))
 
-    const world = [...replay.world].map(([index, track]): [number, SerialTrack] => {
-      track.compact()
-      return [index, serializeTrack(track)]
-    })
+    const world = [...replay.world].map(([index, track]): [number, SerialTrack] => [index, serializeTrack(track, live)])
     const transfers: ArrayBuffer[] = []
     for (const [, track] of world) transfers.push(track.times.buffer as ArrayBuffer, track.data.buffer as ArrayBuffer)
     for (const player of players) {

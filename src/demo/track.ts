@@ -39,6 +39,15 @@ export class SampleTrack {
     this.data = this.data.slice(0, this.count * this.stride)
   }
 
+  /** Keep one preceding sample so interpolation at the live window starts normally. */
+  discardBefore(time: number): void {
+    const first = this.indexAt(time)
+    if (first <= 0) return
+    this.times.copyWithin(0, first, this.count)
+    this.data.copyWithin(0, first * this.stride, this.count * this.stride)
+    this.count -= first
+  }
+
   /** Index of the last sample at or before `time`, or -1 if `time` precedes the track. */
   indexAt(time: number): number {
     let lo = 0
@@ -69,7 +78,15 @@ export interface SerialTrack {
   data: Float32Array
 }
 
-export function serializeTrack(track: SampleTrack): SerialTrack {
+export function serializeTrack(track: SampleTrack, copy = false): SerialTrack {
+  if (copy) {
+    return {
+      stride: track.stride,
+      count: track.count,
+      times: track.times.slice(0, track.count),
+      data: track.data.slice(0, track.count * track.stride)
+    }
+  }
   track.compact()
   return { stride: track.stride, count: track.count, times: track.times, data: track.data }
 }

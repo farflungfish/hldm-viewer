@@ -105,12 +105,19 @@ export class ReplayAudio {
     if (this.context.state === 'running') void this.context.suspend()
   }
 
-  setReplay(sounds: SoundEvent[], time: number, hasCharges: boolean, effects: ReplayEffect[]): void {
+  setReplay(sounds: SoundEvent[], time: number, hasCharges: boolean, effects: ReplayEffect[], liveUpdate = false): void {
     this.egon = effects.filter((effect): effect is Extract<ReplayEffect, { kind: 'egon' }> => effect.kind === 'egon')
     if (this.egon.length && !this.buffers.has(EGON_SAMPLE)) void this.load(EGON_SAMPLE)
     if (hasCharges && !this.buffers.has(GAUSS_SAMPLE)) void this.load(GAUSS_SAMPLE)
+    const processedThrough = this.cues[this.cursor - 1]?.time ?? -Infinity
     this.cues = sounds
-    this.seek(time)
+    if (!liveUpdate) {
+      this.seek(time)
+      return
+    }
+    this.cursor = this.firstCueAfter(processedThrough, true)
+    this.preloadCursor = this.cursor
+    this.preload(this.lastTime)
   }
 
   /** Re-points the cursor after a jump, without playing the skipped cues. */
@@ -121,16 +128,20 @@ export class ReplayAudio {
     this.queued = []
     this.lastTime = time
     this.lastPlayed.clear()
+    this.cursor = this.firstCueAfter(time)
+    this.preloadCursor = this.cursor
+    this.preload(time)
+  }
+
+  private firstCueAfter(time: number, strict = false): number {
     let low = 0
     let high = this.cues.length
     while (low < high) {
       const mid = (low + high) >> 1
-      if (this.cues[mid].time < time) low = mid + 1
+      if (this.cues[mid].time < time || (strict && this.cues[mid].time === time)) low = mid + 1
       else high = mid
     }
-    this.cursor = low
-    this.preloadCursor = low
-    this.preload(time)
+    return low
   }
 
   /**

@@ -170,15 +170,24 @@ export class Viewer {
     this.rig.freePosition.copy(centre).add(new THREE.Vector3(0, 400, 0))
   }
 
-  setReplay(replay: Replay): void {
-    for (const actor of this.actors.values()) {
+  setReplay(replay: Replay, liveUpdate = false): void {
+    const players = new Map(replay.players.map(player => [player.slot, player]))
+    for (const [slot, actor] of this.actors) {
+      const player = players.get(slot)
+      if (liveUpdate && player && actor.player.name === player.name && actor.player.model === player.model &&
+        actor.player.steamId === player.steamId) {
+        Object.assign(actor.player, player)
+        players.set(slot, actor.player)
+        continue
+      }
       this.scene.remove(actor.root)
       actor.dispose()
+      this.actors.delete(slot)
     }
-    this.actors.clear()
+    if (liveUpdate) replay.players = [...players.values()]
 
     this.replay = replay
-    this.effects.prepare(replay)
+    this.effects.prepare(replay, liveUpdate)
     this.shotsByPlayer.clear()
     for (const shot of replay.weaponShots) {
       let shots = this.shotsByPlayer.get(shot.entity)
@@ -193,12 +202,13 @@ export class Viewer {
       }
     }
     for (const player of replay.players) {
+      if (this.actors.has(player.slot)) continue
       const actor = new PlayerActor(player, this.library, replay)
       this.actors.set(player.slot, actor)
       this.scene.add(actor.root)
     }
     this.followSlot ??= replay.players[0]?.slot ?? null
-    this.audio.setReplay(replay.sounds, 0, replay.charges.length > 0, replay.effects)
+    this.audio.setReplay(replay.sounds, 0, replay.charges.length > 0, replay.effects, liveUpdate)
   }
 
   /** Points the camera at a player, cutting rather than sweeping to them. */
