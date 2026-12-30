@@ -432,8 +432,10 @@ export class CsViewer {
 
   private syncTransport(force: boolean): void {
     if (!this.replay) return
-    this.ui.time.textContent = formatTime(this.time)
-    this.ui.scrubber.value = String(Math.round((this.time / this.replay.duration) * 1000))
+    const label = formatTime(this.time)
+    if (this.ui.time.textContent !== label) this.ui.time.textContent = label
+    const scrub = String(Math.round((this.time / this.replay.duration) * 1000))
+    if (this.ui.scrubber.value !== scrub) this.ui.scrubber.value = scrub
     this.emit('timeupdate', this.time)
 
     // The roster and kill feed change slowly; rebuilding that DOM every frame
@@ -615,7 +617,7 @@ export class CsViewer {
     // With `autoplay` on nobody ever presses play, so the AudioContext would
     // stay suspended for the whole match. Any interaction with the widget is a
     // good enough gesture to start it.
-    const wake = () => this.viewer.audio.resume()
+    const wake = () => { if (this.playing) this.viewer.audio.resume() }
     this.shadow.addEventListener('pointerdown', wake)
     this.shadow.addEventListener('keydown', wake)
 

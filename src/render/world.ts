@@ -11,6 +11,7 @@ export class WorldEntities {
   readonly root = new THREE.Group()
   private readonly models = new Map<string, StudioInstance>()
   private readonly pending = new Set<string>()
+  private readonly lastPose = new WeakMap<StudioInstance, { sequence: number; frame: number }>()
   private disposed = false
 
   constructor(private readonly library: ModelLibrary) {}
@@ -73,6 +74,9 @@ export class WorldEntities {
       quakeToVector(interpolate(x, 1), interpolate(y, 2), interpolate(z, 3), model.root.position)
       model.root.rotation.set(0, THREE.MathUtils.degToRad(yaw), -THREE.MathUtils.degToRad(pitch), 'YXZ')
       model.root.quaternion.multiply(Z_UP)
+      const previous = this.lastPose.get(model)
+      if (previous?.sequence === sequence && previous.frame === frame) continue
+      this.lastPose.set(model, { sequence, frame })
       const clip = model.sequenceInfo[sequence]
       model.applyPose(sequence, frame / 255 * ((clip?.frameCount ?? 1) - 1), 0, 0)
     }
