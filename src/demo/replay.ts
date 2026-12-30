@@ -256,7 +256,8 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
       else if (update.entityIndex > state.maxPlayers && header.gameDir === 'valve') {
         const v = entity.values
         const model = num(v.modelindex)
-        if (!models.get(model)?.match(/^(?:\*\d+|models\/[a-z0-9_/-]+\.mdl|sprites\/[a-z0-9_/-]+\.spr)$/i)) {
+        // Custom beams use sprite textures, but their scale encodes beam width.
+        if (update.custom || !models.get(model)?.match(/^(?:\*\d+|models\/[a-z0-9_/-]+\.mdl|sprites\/[a-z0-9_/-]+\.spr)$/i)) {
           world.get(update.entityIndex)?.push(frameTime, [0])
           continue
         }

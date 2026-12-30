@@ -137,6 +137,8 @@ export interface EntityUpdate {
   entityIndex: number
   /** True when the delta stream says this entity left the PVS. */
   removed: boolean
+  /** Custom GoldSrc entities use the beam delta layout. */
+  custom: boolean
   values: DeltaValues
 }
 
@@ -638,8 +640,9 @@ function readSpawnBaseline(r: ByteReader, state: ParserState, sink: MessageSink)
     if (entityIndex === (1 << 11) - 1) break // 0x7FF terminates the list
 
     const kind = bs.read(2)
-    const layout = kind & 1 ? entityLayout(state, entityIndex, false) : 'custom_entity_state_t'
-    updates.push({ entityIndex, removed: false, values: readDelta(bs, state.deltas[layout]) })
+    const custom = (kind & 1) === 0
+    const layout = custom ? 'custom_entity_state_t' : entityLayout(state, entityIndex, false)
+    updates.push({ entityIndex, removed: false, custom, values: readDelta(bs, state.deltas[layout]) })
   }
 
   const footer = bs.read(5)
@@ -691,7 +694,7 @@ function readPacketEntities(r: ByteReader, state: ParserState, delta: boolean): 
     }
 
     if (removed) {
-      updates.push({ entityIndex, removed: true, values: {} })
+      updates.push({ entityIndex, removed: true, custom: false, values: {} })
       continue
     }
 
@@ -699,7 +702,7 @@ function readPacketEntities(r: ByteReader, state: ParserState, delta: boolean): 
     if (!delta && bs.read(1)) bs.skip(6) // baseline index
 
     const layout = entityLayout(state, entityIndex, custom)
-    updates.push({ entityIndex, removed: false, values: readDelta(bs, state.deltas[layout]) })
+    updates.push({ entityIndex, removed: false, custom, values: readDelta(bs, state.deltas[layout]) })
   }
 
   r.seek(bs.byteAlignedEnd())
