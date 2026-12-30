@@ -3,6 +3,7 @@ import {
   parseMdl,
   readAnimChannel,
   STUDIO_NF_ADDITIVE,
+  STUDIO_NF_CHROME,
   STUDIO_NF_MASKED,
   STUDIO_CONTROLLER_CHANNEL,
   type Mdl,
@@ -187,7 +188,7 @@ function createMaterial(mdl: Mdl, textureIndex: number): THREE.Material {
   map.needsUpdate = true
 
   const additive = (texture.flags & STUDIO_NF_ADDITIVE) !== 0
-  return new THREE.MeshLambertMaterial({
+  const material = new THREE.MeshLambertMaterial({
     map,
     transparent: additive,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -198,12 +199,17 @@ function createMaterial(mdl: Mdl, textureIndex: number): THREE.Material {
     // and any of those that culls is a hole in the figure.
     side: THREE.DoubleSide
   } as THREE.MeshLambertMaterialParameters)
+  if (texture.flags & STUDIO_NF_CHROME) {
+    material.userData.chromeScale = [64 / texture.width, 64 / texture.height]
+  }
+  return material
 }
 
 /** Bones at or below this one follow the upper-body sequence, not the gait. */
 const TORSO_ROOT = 'Bip01 Spine'
 
 const EMPTY_CONTROLLERS: readonly number[] = []
+const POSE_BLEND_SECONDS = 0.12
 
 export class StudioInstance {
   readonly root: THREE.Group
@@ -220,6 +226,11 @@ export class StudioInstance {
   private readonly data: StudioModelData
   /** True for bones the upper-body sequence drives. */
   private readonly isTorso: boolean[]
+  private lastClips?: { sequence: number; gaitSequence: number }
+  private transition?: {
+    elapsed: number
+    bones: { position: THREE.Vector3; rotation: THREE.Quaternion }[]
+  }
 
   private readonly position = new THREE.Vector3()
   private readonly quaternion = new THREE.Quaternion()
@@ -249,7 +260,21 @@ export class StudioInstance {
 
     // Cloned so each player can be tinted by the light where they stand;
     // `data` is shared by every instance of the same model.
-    this.materials = data.materials.map((material) => material.clone())
+    this.materials = data.materials.map((material) => {
+      const clone = material.clone()
+      const chromeScale = clone.userData.chromeScale as [number, number] | undefined
+      if (chromeScale) clone.onBeforeCompile = shader => {
+        // Studio chrome textures have generated, view-relative UVs. The UV
+        // commands on these meshes can all be zero.
+        shader.uniforms.chromeScale = { value: new THREE.Vector2(...chromeScale) }
+        shader.vertexShader = 'uniform vec2 chromeScale;\n' + shader.vertexShader.replace(
+          '#include <defaultnormal_vertex>',
+          `#include <defaultnormal_vertex>
+          vMapUv = (vec2(0.5) - normalize(transformedNormal).xy * 0.5) * chromeScale;`
+        )
+      }
+      return clone
+    })
     this.mesh = new THREE.SkinnedMesh(data.geometry, this.materials)
     this.mesh.frustumCulled = false
 
@@ -286,11 +311,26 @@ export class StudioInstance {
     gaitSequence: number,
     gaitFrame: number,
     blend = 0.5,
-    controllers: readonly number[] = EMPTY_CONTROLLERS
+    controllers: readonly number[] = EMPTY_CONTROLLERS,
+    playbackDelta?: number
   ): void {
     const { mdl } = this.data
     const upper = mdl.sequences[sequence] ?? mdl.sequences[0]
     const lower = mdl.sequences[gaitSequence] ?? upper
+    if (playbackDelta === undefined || !Number.isFinite(playbackDelta)) {
+      this.transition = undefined
+    } else if (this.lastClips && (this.lastClips.sequence !== sequence || this.lastClips.gaitSequence !== gaitSequence)) {
+      this.transition = {
+        elapsed: 0,
+        bones: this.bones.map(bone => ({ position: bone.position.clone(), rotation: bone.quaternion.clone() }))
+      }
+    } else if (this.transition) {
+      this.transition.elapsed += playbackDelta
+      if (this.transition.elapsed >= POSE_BLEND_SECONDS) this.transition = undefined
+    }
+    this.lastClips = playbackDelta === undefined ? undefined : { sequence, gaitSequence }
+    const transition = this.transition
+    const oldWeight = transition ? 1 - THREE.MathUtils.smoothstep(transition.elapsed, 0, POSE_BLEND_SECONDS) : 0
 
     for (let i = 0; i < mdl.bones.length; i++) {
       const useGait = !this.isTorso[i] && lower !== undefined && gaitSequence > 0
@@ -298,6 +338,10 @@ export class StudioInstance {
       const activeFrame = useGait ? gaitFrame : frame
       // Locomotion has one blend; only the aim sequences span an axis.
       this.poseBone(i, active, activeFrame, useGait ? 0.5 : blend, controllers)
+      if (transition) {
+        this.bones[i].position.lerp(transition.bones[i].position, oldWeight)
+        this.bones[i].quaternion.slerp(transition.bones[i].rotation, oldWeight)
+      }
     }
   }
 
