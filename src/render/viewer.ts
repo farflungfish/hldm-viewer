@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { buildMapScene, type BuiltMap } from '../bsp/scene.ts'
-import { Wad } from '../bsp/miptex.ts'
+import { loadMapTextures } from '../bsp/mapTextures.ts'
 import { parseBsp } from '../bsp/parser.ts'
 import { buildHull, traceLine, type Hull } from '../bsp/trace.ts'
 import { threeToQuake } from './coords.ts'
@@ -121,22 +121,13 @@ export class Viewer {
   }
 
   async loadMap(mapName: string): Promise<void> {
-    const response = await fetch(`${this.options.assetBaseUrl}/maps/${mapName}.bsp`)
-    if (!response.ok) {
-      throw new Error(
-        `Map "${mapName}" is not in public/assets/maps. Run: npm run assets -- --map ${mapName}`
-      )
-    }
+    if (!/^[a-z0-9_-]{1,64}$/i.test(mapName)) throw new Error('Invalid map name in the demo')
+    const response = await fetch(this.options.assetBaseUrl + '/maps/' + mapName.toLowerCase() + '.bsp')
+    if (!response.ok) throw new Error('Map "' + mapName + '" was not found in the game files')
+
     const bytes = new Uint8Array(await response.arrayBuffer())
     const bsp = parseBsp(bytes)
-
-    if (bsp.textures.some(texture => texture.name && !texture.pixels)) {
-      const response = await fetch(`${this.options.assetBaseUrl}/maps/${encodeURIComponent(mapName)}.wad`)
-      if (response.ok) {
-        const wad = new Wad(new Uint8Array(await response.arrayBuffer()))
-        bsp.textures = bsp.textures.map(texture => texture.pixels ? texture : wad.get(texture.name) ?? texture)
-      }
-    }
+    await loadMapTextures(bsp, this.options.assetBaseUrl, mapName.toLowerCase())
 
     this.map?.dispose()
     this.map = buildMapScene(bsp)
