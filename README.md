@@ -29,4 +29,8 @@ await viewer.load('/recordings/match.dem')
 
 To inspect a demo without graphics or game assets, run `npm run inspect -- /path/to/match.dem`.
 
+## Release
+
+Push a `vX.Y.Z` tag, or run the **Release** workflow from `main` and enter the version. The workflow tests and builds the library, then publishes a GitHub release with `cs-viewer.js` attached and its SHA-256 in the notes.
+
 Forked from [cs-viewer](https://github.com/Elkhan-Isayev/cs-viewer). The upstream embedding API remains available. [Upstream documentation](docs/upstream-readme.md) · [MIT license](LICENSE)
