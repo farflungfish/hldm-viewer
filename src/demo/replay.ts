@@ -74,6 +74,7 @@ export interface Replay {
   players: ReplayPlayer[]
   /** Precache index -> model path. */
   models: Map<number, string>
+  world: Map<number, SampleTrack>
   kills: KillEvent[]
   chat: ChatLine[]
   rounds: RoundMarker[]
@@ -179,6 +180,8 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   const live = new Map<number, LiveEntity>()
   /** Entity numbers of the current packet, ascending — see `applyUpdates`. */
   const packetOrder: number[] = []
+  const baselines = new Map<number, EntityUpdate["values"]>()
+  const world = new Map<number, SampleTrack>()
   const playerTracks = new Map<number, SampleTrack>()
   const identities = new Map<number, { name: string; steamId: string; model: string; hltv: boolean }>()
   const teams = new Map<number, number>()
@@ -204,17 +207,24 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
 
   const applyUpdates = (updates: EntityUpdate[], delta: boolean): void => {
     if (!delta) {
+      const incoming = new Set(updates.map(update => update.entityIndex))
+      for (const index of live.keys()) if (!incoming.has(index)) world.get(index)?.push(frameTime, [0])
       // A full snapshot re-states the world; anything it omits is gone.
       live.clear()
     }
     for (const update of updates) {
       if (update.removed) {
         live.delete(update.entityIndex)
+        world.get(update.entityIndex)?.push(frameTime, [0])
         continue
       }
       let entity = live.get(update.entityIndex)
       if (!entity) {
-        entity = { values: {}, lastSeen: frameTime, hasOrigin: false }
+        const values: Record<string, number> = {}
+        for (const [key, value] of Object.entries(baselines.get(update.entityIndex) ?? {})) {
+          if (typeof value === 'number') values[key] = value
+        }
+        entity = { values, lastSeen: frameTime, hasOrigin: false }
         live.set(update.entityIndex, entity)
       }
       // Deltas are partial: absent fields keep their previous value.
@@ -226,7 +236,19 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
       entity.lastSeen = frameTime
       // Baselines arrive before any position does; sampling them would pin
       // every entity to the world origin for the first frames.
-      if (entity.hasOrigin) recordSample(update.entityIndex, entity)
+      if (entity.hasOrigin && update.entityIndex <= state.maxPlayers) recordSample(update.entityIndex, entity)
+      else if (update.entityIndex > state.maxPlayers && header.gameDir === 'valve') {
+        const v = entity.values
+        const model = num(v.modelindex)
+        if (!models.get(model)?.match(/^(?:\*\d+|models\/[a-z0-9_/-]+\.mdl)$/i)) {
+          world.get(update.entityIndex)?.push(frameTime, [0])
+          continue
+        }
+        let track = world.get(update.entityIndex)
+        if (!track) world.set(update.entityIndex, track = new SampleTrack(7))
+        track.push(frameTime, [model, num(v['origin[0]']), num(v['origin[1]']), num(v['origin[2]']),
+          num(v['angles[1]']), num(v.sequence), num(v.effects)])
+      }
     }
 
     // Rebuild the array an event's `packetIndex` refers to. The engine writes
@@ -258,8 +280,6 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
       scratch[P_MODEL] = num(v.modelindex)
       track.push(frameTime, scratch.subarray(0, PLAYER_STRIDE))
     }
-    // Non-player entities (grenades, dropped weapons, the bomb) are decoded but
-    // not sampled — nothing draws them yet.
   }
 
   const handleUserMessage = (def: UserMessageDef, payload: Uint8Array): void => {
@@ -385,7 +405,9 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
         hltv: info['*hltv'] === '1'
       })
     },
-    onBaseline: (updates: EntityUpdate[]) => applyUpdates(updates, false),
+    onBaseline: (updates: EntityUpdate[]) => {
+      for (const update of updates) baselines.set(update.entityIndex, update.values)
+    },
     onPacketEntities: (updates: EntityUpdate[], delta: boolean) => applyUpdates(updates, delta),
     onUserMessage: handleUserMessage
   }
@@ -449,6 +471,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     duration,
     players,
     models,
+    world,
     kills,
     chat,
     rounds,

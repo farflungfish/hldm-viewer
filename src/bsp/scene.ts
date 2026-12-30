@@ -33,8 +33,8 @@ const shade = (texel: number): number =>
   Math.min(Math.max(texel / LIGHT_REFERENCE, LIGHT_FLOOR), LIGHT_CEILING)
 
 /**
- * Vertex-shaded lightmapping: albedo modulated by the baked lightmap, with the
- * overbright factor GoldSrc applies so lit surfaces reach full white.
+ * Vertex-shaded lightmapping: albedo modulated by the baked lightmap, with a
+ * shadow lift before display colour conversion.
  */
 const WORLD_VERTEX_SHADER = /* glsl */ `
   attribute vec2 lightmapUv;
@@ -50,7 +50,6 @@ const WORLD_VERTEX_SHADER = /* glsl */ `
 const WORLD_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D diffuseMap;
   uniform sampler2D lightmap;
-  uniform float overbright;
   uniform float brightness;
   uniform bool masked;
   varying vec2 vUv;
@@ -58,13 +57,16 @@ const WORLD_FRAGMENT_SHADER = /* glsl */ `
   void main() {
     vec4 albedo = texture2D(diffuseMap, vUv);
     if (masked && albedo.a < 0.5) discard;
-    vec3 light = texture2D(lightmap, vLightmapUv).rgb * overbright;
+    vec3 baked = texture2D(lightmap, vLightmapUv).rgb;
+    vec3 light = mix(vec3(0.15), vec3(1.0), pow(baked, vec3(0.72)));
     gl_FragColor = vec4(albedo.rgb * light * brightness, 1.0);
+    #include <colorspace_fragment>
   }
 `
 
 export interface BuiltMap {
   root: THREE.Object3D
+  brushes: ReadonlyMap<number, THREE.Group>
   /** World-space bounding box, in Three.js coordinates. */
   bounds: THREE.Box3
   /** Adjusts the lighting multiplier applied to every surface. */
@@ -91,11 +93,11 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
   atlasTexture.minFilter = THREE.LinearFilter
   atlasTexture.magFilter = THREE.LinearFilter
   atlasTexture.generateMipmaps = false
-  atlasTexture.colorSpace = THREE.SRGBColorSpace
+  // Lightmap samples are lighting data and use their own response curve.
 
   const diffuseTextures = new Map<number, THREE.Texture>()
   const materials: THREE.ShaderMaterial[] = []
-  const geometryByTexture = new Map<number, FaceGeometry>()
+  const geometryByModel = new Map<number, Map<number, FaceGeometry>>()
 
   // Brush entities (doors, breakables, glass) are separate BSP models placed
   // by an entity's origin; collect those offsets so they land in the map.
@@ -115,6 +117,8 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
 
   for (let modelIndex = 0; modelIndex < bsp.models.length; modelIndex++) {
     const model = bsp.models[modelIndex]
+    const geometryByTexture = new Map<number, FaceGeometry>()
+    geometryByModel.set(modelIndex, geometryByTexture)
     const offset = modelOffsets.get(modelIndex) ?? [0, 0, 0]
 
     for (let f = 0; f < model.faceCount; f++) {
@@ -209,60 +213,65 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
   root.name = 'map'
   const bounds = new THREE.Box3()
 
-  for (const [textureIndex, group] of geometryByTexture) {
-    if (group.indices.length === 0) continue
-    const texture = bsp.textures[textureIndex]
+  const brushes = new Map<number, THREE.Group>()
+  for (const [modelIndex, geometryByTexture] of geometryByModel) {
+    const parent = new THREE.Group()
+    root.add(parent)
+    if (modelIndex) brushes.set(modelIndex, parent)
+    for (const [textureIndex, group] of geometryByTexture) {
+      if (group.indices.length === 0) continue
+      const texture = bsp.textures[textureIndex]
 
-    let diffuse = diffuseTextures.get(textureIndex)
-    if (!diffuse) {
-      // Not flipped, unlike the skybox: GoldSrc's `vs` texture coordinate and
-      // an unflipped upload both start at the image's top row and increase
-      // downward, so the two conventions already agree.
-      diffuse = new THREE.DataTexture(texture.pixels!, texture.width, texture.height, THREE.RGBAFormat)
-      diffuse.wrapS = THREE.RepeatWrapping
-      diffuse.wrapT = THREE.RepeatWrapping
-      diffuse.minFilter = THREE.LinearMipmapLinearFilter
-      diffuse.magFilter = THREE.LinearFilter
-      diffuse.generateMipmaps = true
-      diffuse.anisotropy = 4
-      diffuse.colorSpace = THREE.SRGBColorSpace
-      diffuse.needsUpdate = true
-      diffuseTextures.set(textureIndex, diffuse)
+      let diffuse = diffuseTextures.get(textureIndex)
+      if (!diffuse) {
+        // Not flipped, unlike the skybox: GoldSrc's `vs` texture coordinate and
+        // an unflipped upload both start at the image's top row and increase
+        // downward, so the two conventions already agree.
+        diffuse = new THREE.DataTexture(texture.pixels!, texture.width, texture.height, THREE.RGBAFormat)
+        diffuse.wrapS = THREE.RepeatWrapping
+        diffuse.wrapT = THREE.RepeatWrapping
+        diffuse.minFilter = THREE.LinearMipmapLinearFilter
+        diffuse.magFilter = THREE.LinearFilter
+        diffuse.generateMipmaps = true
+        diffuse.anisotropy = 4
+        diffuse.colorSpace = THREE.SRGBColorSpace
+        diffuse.needsUpdate = true
+        diffuseTextures.set(textureIndex, diffuse)
+      }
+
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(group.positions, 3))
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(group.uvs, 2))
+      geometry.setAttribute('lightmapUv', new THREE.Float32BufferAttribute(group.lightmapUvs, 2))
+      geometry.setIndex(group.indices)
+      geometry.computeBoundingSphere()
+      geometry.computeBoundingBox()
+      if (geometry.boundingBox) bounds.union(geometry.boundingBox)
+
+      const material = new THREE.ShaderMaterial({
+        uniforms: {
+          diffuseMap: { value: diffuse },
+          lightmap: { value: atlasTexture },
+          brightness: { value: 1.0 },
+          masked: { value: texture.name.startsWith('{') }
+        },
+        vertexShader: WORLD_VERTEX_SHADER,
+        fragmentShader: WORLD_FRAGMENT_SHADER,
+        // Quake winds a front face clockwise; OpenGL calls that a back face.
+        // Measured on de_inferno, 9342 of 9347 faces are wound opposite their
+        // outward normal, so single-sided rendering makes it a coin-flip whether
+        // a surface you are looking at survives culling — and any that loses is
+        // a hole in the map. Drawing both sides costs some overdraw on a mesh of
+        // barely 13k triangles and guarantees the map matches the game.
+        side: THREE.DoubleSide
+      })
+      materials.push(material)
+
+      const mesh = new THREE.Mesh(geometry, material)
+      mesh.name = texture.name
+      mesh.frustumCulled = true
+      parent.add(mesh)
     }
-
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(group.positions, 3))
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(group.uvs, 2))
-    geometry.setAttribute('lightmapUv', new THREE.Float32BufferAttribute(group.lightmapUvs, 2))
-    geometry.setIndex(group.indices)
-    geometry.computeBoundingSphere()
-    geometry.computeBoundingBox()
-    if (geometry.boundingBox) bounds.union(geometry.boundingBox)
-
-    const material = new THREE.ShaderMaterial({
-      uniforms: {
-        diffuseMap: { value: diffuse },
-        lightmap: { value: atlasTexture },
-        overbright: { value: 2.0 },
-        brightness: { value: 1.0 },
-        masked: { value: texture.name.startsWith('{') }
-      },
-      vertexShader: WORLD_VERTEX_SHADER,
-      fragmentShader: WORLD_FRAGMENT_SHADER,
-      // Quake winds a front face clockwise; OpenGL calls that a back face.
-      // Measured on de_inferno, 9342 of 9347 faces are wound opposite their
-      // outward normal, so single-sided rendering makes it a coin-flip whether
-      // a surface you are looking at survives culling — and any that loses is
-      // a hole in the map. Drawing both sides costs some overdraw on a mesh of
-      // barely 13k triangles and guarantees the map matches the game.
-      side: THREE.DoubleSide
-    })
-    materials.push(material)
-
-    const mesh = new THREE.Mesh(geometry, material)
-    mesh.name = texture.name
-    mesh.frustumCulled = true
-    root.add(mesh)
   }
 
   if (skippedLightmaps > 0) {
@@ -311,7 +320,7 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
     const y = Math.min(Math.max(Math.round(v * atlas.size), 0), atlas.size - 1)
     const at = (y * atlas.size + x) * 4
     // Expressed relative to a normally-lit surface rather than as a raw
-    // fraction. The world shader multiplies its lightmap in gamma space while
+    // fraction. The world shader reads raw lightmap samples while
     // models are lit in linear space by three, so the engine's overbright does
     // not carry across — reusing it washes every player out to a pale ghost.
     // Anchoring on the mid-tone instead keeps a model's own skin brightness
@@ -327,6 +336,7 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
 
   return {
     root,
+    brushes,
     bounds,
     sampleLight,
     setBrightness(value: number) {

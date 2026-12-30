@@ -438,14 +438,14 @@ export class PlayerActor {
   private ensureModel(modelIndex: number): void {
     const halfLife = this.replay.gameDir === 'valve'
     const path = halfLife
-      ? this.userinfoModel() ?? 'models/player.mdl'
+      ? this.userinfoModel() ?? 'models/player/gordon/gordon.mdl'
       : this.replay.models.get(modelIndex) ?? this.userinfoModel()
     if (!path || path === this.currentModelPath) return
     this.currentModelPath = path
 
     void this.library.load(path).then(async (data) => {
-      if (!data && halfLife && path !== 'models/player.mdl' && this.currentModelPath === path) {
-        data = await this.library.load('models/player.mdl')
+      if (!data && halfLife && path !== 'models/player/gordon/gordon.mdl' && this.currentModelPath === path) {
+        data = await this.library.load('models/player/gordon/gordon.mdl')
       }
       if (!data || this.currentModelPath !== path) return
       if (this.instance) {

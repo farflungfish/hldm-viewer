@@ -8,6 +8,8 @@ import { buildSkybox, loadSkyFaces, type Skybox } from './skybox.ts'
 import type { Replay, ReplayPlayer } from '../demo/replay.ts'
 import { CameraRig, type CameraMode } from './cameraRig.ts'
 import { createPose, ModelLibrary, PlayerActor, samplePlayer, type PlayerPose } from './players.ts'
+import { StudioInstance } from '../mdl/model.ts'
+import { WorldEntities } from './world.ts'
 import { ReplayAudio } from './audio.ts'
 
 export interface ViewerOptions {
@@ -32,6 +34,13 @@ export class Viewer {
   readonly rig: CameraRig
   private readonly renderer: THREE.WebGLRenderer
   private readonly library: ModelLibrary
+  private readonly world: WorldEntities
+  private readonly viewScene = new THREE.Scene()
+  private readonly viewCamera = new THREE.PerspectiveCamera(66, 1, 0.5, 140)
+  private viewWeapon: StudioInstance | undefined
+  private viewWeaponPath = ''
+  private weaponShots: Replay["sounds"] = []
+  private disposed = false
   private readonly actors = new Map<number, PlayerActor>()
   private readonly pose: PlayerPose = createPose()
   private map: BuiltMap | null = null
@@ -78,6 +87,9 @@ export class Viewer {
     this.scene.add(key)
 
     this.library = new ModelLibrary(options.assetBaseUrl)
+    this.world = new WorldEntities(this.library)
+    this.scene.add(this.world.root)
+    this.viewScene.add(new THREE.AmbientLight(0xffffff, 1.4))
     this.audio = new ReplayAudio({ baseUrl: options.assetBaseUrl, volume: options.volume })
     this.rig = new CameraRig(this.aspect)
     this.resize()
@@ -95,6 +107,8 @@ export class Viewer {
     if (width === 0 || height === 0) return
     this.renderer.setSize(width, height, false)
     this.rig.resize(width / height)
+    this.viewCamera.aspect = width / height
+    this.viewCamera.updateProjectionMatrix()
   }
 
   async loadMap(mapName: string): Promise<void> {
@@ -160,6 +174,12 @@ export class Viewer {
     this.actors.clear()
 
     this.replay = replay
+    this.weaponShots = replay.sounds.filter(cue => /^weapons\/(rocketfire1|pl_gun3|hks[12]|[sd]barrel1|357_shot[12]|xbow_fire1|gauss2)\.wav$/.test(cue.path))
+    for (const path of replay.models.values()) {
+      if (replay.gameDir === "valve" && /^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade)\.mdl$/i.test(path)) {
+        void this.library.load(path)
+      }
+    }
     for (const player of replay.players) {
       const actor = new PlayerActor(player, this.library, replay)
       this.actors.set(player.slot, actor)
@@ -288,6 +308,7 @@ export class Viewer {
       }
     }
 
+    if (this.replay && this.map) this.world.update(this.replay, this.map, time)
     this.relightOnePlayer(present)
 
     // In eye mode the followed player's own model would fill the screen.
@@ -298,6 +319,7 @@ export class Viewer {
     // Keep the backdrop centred on the camera so it never moves relative to it.
     if (this.sky) this.sky.mesh.position.copy(this.rig.camera.position)
     this.renderer.render(this.scene, this.rig.camera)
+    this.renderViewWeapon(time, this.rig.mode === 'eye' ? followed : undefined)
 
     // After the render, so the camera's world matrix is the one just drawn
     // from. Cues attached to a player carry no coordinates, so they are
@@ -306,6 +328,51 @@ export class Viewer {
       const actor = this.actors.get(entity)
       return actor && actor.root.visible ? actor.root.position : null
     })
+  }
+
+  private renderViewWeapon(time: number, actor: PlayerActor | undefined): void {
+    const replay = this.replay
+    const pose = actor && samplePlayer(actor.player, time, this.pose)
+    const held = pose?.present && replay?.models.get(pose.weaponModelIndex)
+    const path = held && /^models\/p_[a-z0-9_]+\.mdl$/i.test(held) ? held.replace('/p_', '/v_') : ''
+    if (this.viewWeaponPath !== path) {
+      this.viewWeaponPath = path
+      if (this.viewWeapon) {
+        this.viewScene.remove(this.viewWeapon.root)
+        this.viewWeapon.dispose()
+        this.viewWeapon = undefined
+      }
+      if (path) void this.library.load(path).then(data => {
+        if (!data || this.disposed || this.viewWeaponPath !== path || this.viewWeapon) return
+        const model = new StudioInstance(data)
+        model.root.rotation.set(-Math.PI / 2, Math.PI / 2, 0, 'YXZ')
+        model.root.position.y = -1.5
+        this.viewWeapon = model
+        this.viewScene.add(model.root)
+      })
+    }
+
+    if (!this.viewWeapon) return
+    const sequences = this.viewWeapon.sequenceInfo
+    const fireIndex = sequences.findIndex(sequence => /^(fire|shoot)$/.test(sequence.label))
+    const fire = sequences[fireIndex]
+    let shot
+    for (let i = this.weaponShots.length - 1; i >= 0; i--) {
+      const cue = this.weaponShots[i]
+      if (cue.time <= time && cue.entity === actor?.player.slot) {
+        shot = cue
+        break
+      }
+    }
+    const fireFrame = fire && shot ? (time - shot.time) * fire.fps : Infinity
+    const firing = fire && fireFrame < fire.frameCount - 1
+    const idle = sequences[0]
+    this.viewWeapon.applyPose(firing ? fireIndex : 0,
+      firing ? fireFrame : idle ? time * idle.fps % Math.max(idle.frameCount - 1, 1) : 0, 0, 0)
+    this.renderer.autoClear = false
+    this.renderer.clearDepth()
+    this.renderer.render(this.viewScene, this.viewCamera)
+    this.renderer.autoClear = true
   }
 
   start(getTime: () => number): void {
@@ -324,7 +391,10 @@ export class Viewer {
   }
 
   dispose(): void {
+    this.disposed = true
     this.stop()
+    this.world.dispose()
+    this.viewWeapon?.dispose()
     this.map?.dispose()
     this.sky?.dispose()
     for (const actor of this.actors.values()) actor.dispose()

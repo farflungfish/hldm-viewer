@@ -33,6 +33,7 @@ export type WorkerResponse =
       duration: number
       players: SerialPlayer[]
       models: [number, string][]
+      world: [number, SerialTrack][]
       kills: KillEvent[]
       chat: ChatLine[]
       rounds: RoundMarker[]
@@ -61,7 +62,12 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
       track: serializeTrack(player.track)
     }))
 
+    const world = [...replay.world].map(([index, track]): [number, SerialTrack] => {
+      track.compact()
+      return [index, serializeTrack(track)]
+    })
     const transfers: ArrayBuffer[] = []
+    for (const [, track] of world) transfers.push(track.times.buffer as ArrayBuffer, track.data.buffer as ArrayBuffer)
     for (const player of players) {
       transfers.push(player.track.times.buffer as ArrayBuffer, player.track.data.buffer as ArrayBuffer)
     }
@@ -75,6 +81,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         duration: replay.duration,
         players,
         models: [...replay.models],
+        world,
         kills: replay.kills,
         chat: replay.chat,
         rounds: replay.rounds,

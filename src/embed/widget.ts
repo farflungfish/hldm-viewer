@@ -194,6 +194,7 @@ export class CsViewer {
         track: deserializeTrack(player.track)
       })),
       models: new Map(parsed.models),
+      world: new Map(parsed.world.map(([index, track]) => [index, deserializeTrack(track)])),
       kills: parsed.kills,
       chat: parsed.chat,
       rounds: parsed.rounds,
