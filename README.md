@@ -31,6 +31,6 @@ To inspect a demo without graphics or game assets, run `npm run inspect -- /path
 
 ## Release
 
-Push a `vX.Y.Z` tag, or run the **Release** workflow from `main` and enter the version. The workflow tests and builds the library, then publishes a GitHub release with `cs-viewer.js` attached and its SHA-256 in the notes.
+Merging a Conventional Commit to `main` runs the **Release** workflow. `feat:` creates a minor release, `fix:` creates a patch release, and `BREAKING CHANGE:` creates a major release. The workflow tests and builds the library, then publishes a GitHub release with `cs-viewer.js` and its SHA-256 checksum file attached.
 
 Forked from [cs-viewer](https://github.com/Elkhan-Isayev/cs-viewer). The upstream embedding API remains available. [Upstream documentation](docs/upstream-readme.md) · [MIT license](LICENSE)
