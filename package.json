@@ -10,7 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "check": "node --experimental-strip-types --no-warnings scripts/check-assets.mjs",
-    "test": "node --experimental-strip-types --no-warnings --test scripts/live.test.mjs",
+    "test": "node --experimental-strip-types --no-warnings --test scripts/live.test.mjs scripts/scene.test.mjs",
     "inspect": "node --experimental-strip-types --no-warnings scripts/parse-demo.mjs",
     "still": "node --experimental-strip-types --no-warnings scripts/render-preview.mjs",
     "build:lib": "tsc --noEmit && vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json",

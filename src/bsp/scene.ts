@@ -122,6 +122,8 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
     const model = bsp.models[modelIndex]
     const geometryByTexture = new Map<number, FaceGeometry>()
     geometryByModel.set(modelIndex, geometryByTexture)
+    // The climbable volume is invisible; the visible ladder is separate.
+    if (modelEntities.get(modelIndex)?.classname === 'func_ladder') continue
     const offset = modelOffsets.get(modelIndex) ?? [0, 0, 0]
 
     for (let f = 0; f < model.faceCount; f++) {
