@@ -29,6 +29,8 @@ export type WorkerResponse =
       type: 'done'
       gameDir: string
       mapName: string
+      skyName: string
+      decals: [number, string][]
       hostName: string
       duration: number
       players: SerialPlayer[]
@@ -80,6 +82,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         type: 'done',
         gameDir: replay.gameDir,
         mapName: replay.mapName,
+        skyName: replay.skyName,
+        decals: [...replay.decals],
         hostName: replay.hostName,
         duration: replay.duration,
         players,

@@ -3,7 +3,7 @@ import { buildMapScene, type BuiltMap } from '../bsp/scene.ts'
 import { loadMapTextures } from '../bsp/mapTextures.ts'
 import { parseBsp } from '../bsp/parser.ts'
 import { buildHull, traceLine, type Hull } from '../bsp/trace.ts'
-import { threeToQuake } from './coords.ts'
+import { quakeToVector, threeToQuake } from './coords.ts'
 import { buildSkybox, loadSkyFaces, type Skybox } from './skybox.ts'
 import type { Replay, ReplayPlayer } from '../demo/replay.ts'
 import { CameraRig, type CameraMode } from './cameraRig.ts'
@@ -120,7 +120,7 @@ export class Viewer {
     this.viewCamera.updateProjectionMatrix()
   }
 
-  async loadMap(mapName: string): Promise<void> {
+  async loadMap(mapName: string, recordedSky = ''): Promise<void> {
     if (!/^[a-z0-9_-]{1,64}$/i.test(mapName)) throw new Error('Invalid map name in the demo')
     const response = await fetch(this.options.assetBaseUrl + '/maps/' + mapName.toLowerCase() + '.bsp')
     if (!response.ok) throw new Error('Map "' + mapName + '" was not found in the game files')
@@ -137,7 +137,8 @@ export class Viewer {
     // would show flat background where the sky should be.
     this.sky?.dispose()
     this.sky = null
-    const skyName = bsp.entities.find((entity) => entity.skyname)?.skyname
+    const skyName = recordedSky || bsp.entities.find((entity) => entity.skyname)?.skyname ||
+      (bsp.textures.some(texture => texture.name.toLowerCase().startsWith('sky')) ? 'desert' : '')
     if (skyName) {
       const faces = await loadSkyFaces(this.options.assetBaseUrl, skyName)
       if (faces) {
@@ -184,7 +185,7 @@ export class Viewer {
     }
     this.weaponShots = replay.sounds.filter(cue => /^weapons\/(rocketfire1|pl_gun3|hks[12]|[sd]barrel1|357_shot[12]|xbow_fire1|gauss2)\.wav$/.test(cue.path))
     for (const path of replay.models.values()) {
-      if (replay.gameDir === "valve" && /^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade)\.mdl$/i.test(path)) {
+      if (replay.gameDir === "valve" && /^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade|hornet|crossbow_bolt|v_tripmine)\.mdl$/i.test(path)) {
         void this.library.load(path)
       }
     }
@@ -194,7 +195,7 @@ export class Viewer {
       this.scene.add(actor.root)
     }
     this.followSlot ??= replay.players[0]?.slot ?? null
-    this.audio.setReplay(replay.sounds, 0, replay.charges.length > 0)
+    this.audio.setReplay(replay.sounds, 0, replay.charges.length > 0, replay.effects)
   }
 
   /** Points the camera at a player, cutting rather than sweeping to them. */
@@ -280,7 +281,6 @@ export class Viewer {
     for (const [slot, actor] of this.actors) {
       const pose = samplePlayer(actor.player, time, this.pose)
       actor.update(pose, delta)
-      actor.updateLabel(this.rig.camera, this.showNameTags && slot !== this.followSlot)
       if (pose.present) present.push(slot)
 
       if (slot === this.followSlot && pose.present) {
@@ -326,6 +326,9 @@ export class Viewer {
     if (followTarget && (this.lastFollowPosition?.distanceToSquared(followTarget.position) ?? 0) > 128 ** 2) this.rig.reframe()
     this.lastFollowPosition = followTarget?.position ?? null
     this.rig.update(followTarget)
+    for (const actor of this.actors.values()) {
+      actor.updateLabel(this.rig.camera, this.showNameTags && actor.root.visible)
+    }
     // Keep the backdrop centred on the camera so it never moves relative to it.
     if (this.sky) this.sky.mesh.position.copy(this.rig.camera.position)
     if (this.replay) this.effects.update(this.replay, this.hull, this.map, time, this.shotsByPlayer,
@@ -338,7 +341,11 @@ export class Viewer {
     // placed at wherever that player is standing this frame.
     this.audio.update(time, this.rig.camera, (entity) => {
       const actor = this.actors.get(entity)
-      return actor && (actor.root.visible || actor === followed) ? actor.root.position : null
+      if (actor && (actor.root.visible || actor === followed)) return actor.root.position
+      const track = this.replay?.world.get(entity)
+      const sample = track?.indexAt(time) ?? -1
+      if (!track || sample < 0 || !track.valueAt(sample, 0)) return null
+      return quakeToVector(track.valueAt(sample, 1), track.valueAt(sample, 2), track.valueAt(sample, 3))
     }, this.replay?.charges)
   }
 

@@ -6,6 +6,7 @@ import {
   RESOURCE_EVENT,
   RESOURCE_MODEL,
   RESOURCE_SOUND,
+  RESOURCE_DECAL,
   type EntityUpdate,
   type EventCue,
   type ParserState,
@@ -70,6 +71,8 @@ export function teamAt(player: ReplayPlayer, time: number): number {
 export interface Replay {
   gameDir: string
   mapName: string
+  skyName: string
+  decals: Map<number, string>
   hostName: string
   /** Playback length in seconds. */
   duration: number
@@ -98,6 +101,7 @@ export interface SoundEvent {
   origin: [number, number, number] | null
   /** 0..1. */
   volume: number
+  attenuation?: number
   /** Playback rate multiplier; the wire carries 100 for "unshifted". */
   pitch: number
 }
@@ -179,6 +183,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   }
 
   const models = new Map<number, string>()
+  const decals = new Map<number, string>()
   const soundNames = new Map<number, string>()
   const eventNames = new Map<number, string>()
   const sounds: SoundEvent[] = []
@@ -186,6 +191,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   const weaponShots: WeaponShot[] = []
   const charges: GaussCharge[] = []
   const currentCharges = new Map<number, GaussCharge>()
+  const egonBeams = new Map<number, Extract<ReplayEffect, {kind: 'egon'}>>()
   const live = new Map<number, LiveEntity>()
   /** Entity numbers of the current packet, ascending — see `applyUpdates`. */
   const packetOrder: number[] = []
@@ -208,6 +214,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   const rounds: RoundMarker[] = []
 
   let hostName = ''
+  let skyName = ''
   let frameTime = 0
   let duration = 0
   const scratch = new Float32Array(PLAYER_STRIDE)
@@ -249,15 +256,15 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
       else if (update.entityIndex > state.maxPlayers && header.gameDir === 'valve') {
         const v = entity.values
         const model = num(v.modelindex)
-        if (!models.get(model)?.match(/^(?:\*\d+|models\/[a-z0-9_/-]+\.mdl|sprites\/laserdot\.spr)$/i)) {
+        if (!models.get(model)?.match(/^(?:\*\d+|models\/[a-z0-9_/-]+\.mdl|sprites\/[a-z0-9_/-]+\.spr)$/i)) {
           world.get(update.entityIndex)?.push(frameTime, [0])
           continue
         }
         let track = world.get(update.entityIndex)
-        if (!track) world.set(update.entityIndex, track = new SampleTrack(10))
+        if (!track) world.set(update.entityIndex, track = new SampleTrack(11))
         track.push(frameTime, [model, num(v['origin[0]']), num(v['origin[1]']), num(v['origin[2]']),
           num(v['angles[1]']), num(v.sequence), num(v.effects), num(v['angles[0]']),
-          num(v.frame), num(v.renderamt, 255)])
+          num(v.frame), num(v.renderamt, 255), num(v.scale) || 1])
       }
     }
 
@@ -361,11 +368,15 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   }
 
   const sink = {
+    onSkyName: (name: string) => {
+      if (!skyName && /^[a-z0-9_-]+$/i.test(name)) skyName = name.toLowerCase()
+    },
     onServerInfo: (info: { maxPlayers: number; mapFileName: string; hostName: string }) => {
       hostName = info.hostName
     },
     onResource: (type: number, index: number, name: string) => {
       if (type === RESOURCE_MODEL) models.set(index, name)
+      else if (type === RESOURCE_DECAL) decals.set(index, name)
       else if (type === RESOURCE_SOUND) soundNames.set(index, name)
       else if (type === RESOURCE_EVENT) eventNames.set(index, name)
     },
@@ -381,6 +392,7 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
         entity: cue.entity,
         origin: cue.origin,
         volume: cue.volume,
+        attenuation: cue.attenuation,
         pitch: cue.pitch / 100
       })
     },
@@ -399,6 +411,32 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
       const script = eventNames.get(cue.index)
       const shooter = cue.entity || packetOrder[cue.packetIndex] || 0
       const time = frameTime + cue.delay
+      if (header.gameDir === 'valve' && shooter > 0 && script === 'events/egon_fire.sc') {
+        let beam = egonBeams.get(shooter)
+        if (!beam || cue.primary || beam.end < time) {
+          if (beam) beam.end = Math.min(beam.end, time)
+          beam = { kind: 'egon', entity: shooter, time, end: time + 2.5, wide: !!cue.intParam2, loopFrom: Infinity }
+          egonBeams.set(shooter, beam)
+          effects.push(beam)
+        }
+        if (!cue.primary) {
+          beam.loopFrom = time
+          beam.end = beam.time + 12
+          beam.wide = !!cue.intParam2
+        } else {
+          sounds.push({ time, path: 'weapons/egon_windup2.wav', entity: shooter,
+            origin: cue.origin, volume: 0.9, pitch: beam.wide ? 1.25 : 1 })
+        }
+      }
+      if (header.gameDir === 'valve' && shooter > 0 && script === 'events/egon_stop.sc') {
+        const beam = egonBeams.get(shooter)
+        if (beam) {
+          beam.end = Math.min(beam.end, time)
+          egonBeams.delete(shooter)
+        }
+        if (cue.intParam) sounds.push({ time, path: 'weapons/egon_off1.wav', entity: shooter,
+          origin: cue.origin, volume: 0.98, pitch: 1 })
+      }
       if (header.gameDir === 'valve' && script === 'events/gaussspin.sc' && shooter > 0) {
         let charge = currentCharges.get(shooter)
         if (!charge || time > charge.end || !cue.primary) {
@@ -516,11 +554,25 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   }
   players.sort((a, b) => a.slot - b.slot)
 
+  // Some servers omit stationary pickups from every snapshot. Sign-on still
+  // records their spawn models and positions. Dynamic tracks always take precedence.
+  if (header.gameDir.toLowerCase() === 'valve') for (const [entity, v] of baselines) {
+    const model = num(v.modelindex)
+    if (entity <= state.maxPlayers || world.has(entity) || v.solid !== 1 || v.movetype !== 6 ||
+        num(v.effects) & 128 || !/^models\/w_[a-z0-9_]+\.mdl$/i.test(models.get(model) ?? '')) continue
+    const track = new SampleTrack(11, 1)
+    track.push(0, [model, num(v['origin[0]']), num(v['origin[1]']), num(v['origin[2]']),
+      num(v['angles[1]']), num(v.sequence), num(v.effects), num(v['angles[0]']), num(v.frame), 255, 1])
+    world.set(entity, track)
+  }
+
   onProgress?.({ fraction: 1, stage: 'Ready' })
 
   return {
     gameDir: header.gameDir.toLowerCase(),
     mapName: header.mapName,
+    skyName,
+    decals,
     hostName,
     duration,
     players,

@@ -40,13 +40,14 @@ export interface Skybox {
   dispose(): void
 }
 
-export type SkyFaces = Partial<Record<string, Uint8Array>>
+export type SkyFaces = Partial<Record<string, ReturnType<typeof parseTga>>>
 
 /**
  * Loads the six faces for `skyName` from `baseUrl`. Returns null when the map
  * has no sky, or its images are not among the extracted assets.
  */
 export async function loadSkyFaces(baseUrl: string, skyName: string): Promise<SkyFaces | null> {
+  if (!/^[a-z0-9_-]+$/i.test(skyName)) return null
   const faces: SkyFaces = {}
   await Promise.all(
     (['rt', 'lf', 'ft', 'bk', 'up', 'dn'] as const).map(async (side) => {
@@ -54,7 +55,22 @@ export async function loadSkyFaces(baseUrl: string, skyName: string): Promise<Sk
         try {
           const response = await fetch(`${baseUrl}/env/${skyName}${side}.${extension}`)
           if (!response.ok) continue
-          faces[side] = new Uint8Array(await response.arrayBuffer())
+          if (extension === 'tga') faces[side] = parseTga(new Uint8Array(await response.arrayBuffer()))
+          else {
+            const bitmap = await createImageBitmap(await response.blob())
+            try {
+              const canvas = document.createElement('canvas')
+              canvas.width = bitmap.width
+              canvas.height = bitmap.height
+              const context = canvas.getContext('2d')
+              if (!context) continue
+              context.drawImage(bitmap, 0, 0)
+              const pixels = new Uint8Array(context.getImageData(0, 0, bitmap.width, bitmap.height).data)
+              faces[side] = { pixels, width: bitmap.width, height: bitmap.height }
+            } finally {
+              bitmap.close()
+            }
+          }
           return
         } catch {
           /* try the next extension */
@@ -70,15 +86,8 @@ export function buildSkybox(faces: SkyFaces): Skybox | null {
   const textures: THREE.Texture[] = []
 
   for (const side of FACE_ORDER) {
-    const bytes = faces[side]
-    if (!bytes) return null
-
-    let image
-    try {
-      image = parseTga(bytes)
-    } catch {
-      return null
-    }
+    const image = faces[side]
+    if (!image) return null
 
     const texture = createImageTexture(image.pixels, image.width, image.height)
     texture.colorSpace = THREE.SRGBColorSpace
