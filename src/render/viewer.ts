@@ -67,6 +67,8 @@ export class Viewer {
   /** Round-robin position for per-player relighting. */
   private relightCursor = 0
   private readonly lightScratch = new THREE.Color()
+  private readonly lightPositions = new WeakMap<PlayerActor, THREE.Vector3>()
+  private readonly sourcePose = createPose()
 
   private lastFrameAt = performance.now()
   private running = false
@@ -79,7 +81,6 @@ export class Viewer {
       antialias: true,
       powerPreference: 'high-performance'
     })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     this.renderer.outputColorSpace = THREE.SRGBColorSpace
 
     this.scene.background = new THREE.Color(0x0b0e13)
@@ -114,6 +115,8 @@ export class Viewer {
     const width = canvas.clientWidth
     const height = canvas.clientHeight
     if (width === 0 || height === 0) return
+    // Full-screen and high-DPI displays can otherwise quadruple the fill cost.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, Math.sqrt(2_700_000 / (width * height))))
     this.renderer.setSize(width, height, false)
     this.rig.resize(width / height)
     this.viewCamera.aspect = width / height
@@ -228,11 +231,14 @@ export class Viewer {
     const actor = this.actors.get(present[this.relightCursor])
     if (!actor) return
 
+    const oldPosition = this.lightPositions.get(actor)
+    if (oldPosition && oldPosition.distanceToSquared(actor.root.position) < 12 ** 2) return
     const light = this.map.sampleLight(actor.root.position, this.lightScratch)
     // Nothing underneath — mid-jump, or over a gap. Keep the last value rather
     // than flashing the model to black.
     if (!light) return
     actor.setLight(light)
+    this.lightPositions.set(actor, actor.root.position.clone())
   }
 
   /**
@@ -341,11 +347,14 @@ export class Viewer {
     // After the render, so the camera's world matrix is the one just drawn
     // from. Cues attached to a player carry no coordinates, so they are
     // placed at wherever that player is standing this frame.
-    this.audio.update(time, this.rig.camera, (entity) => {
+    this.audio.update(time, this.rig.camera, (entity, sourceTime) => {
       const actor = this.actors.get(entity)
-      if (actor && (actor.root.visible || actor === followed)) return actor.root.position
+      if (actor) {
+        const pose = samplePlayer(actor.player, sourceTime, this.sourcePose)
+        if (pose.present) return pose.position.clone()
+      }
       const track = this.replay?.world.get(entity)
-      const sample = track?.indexAt(time) ?? -1
+      const sample = track?.indexAt(sourceTime) ?? -1
       if (!track || sample < 0 || !track.valueAt(sample, 0)) return null
       return quakeToVector(track.valueAt(sample, 1), track.valueAt(sample, 2), track.valueAt(sample, 3))
     }, this.replay?.charges)

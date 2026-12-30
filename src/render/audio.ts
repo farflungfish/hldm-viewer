@@ -28,13 +28,10 @@ const MAX_DISTANCE = 4000
  */
 const DEDUPE_WINDOW = 0.05
 
-/**
- * Ceiling on sounds started within {@link DEDUPE_WINDOW}. Round starts stack
- * dozens of identical buy-menu and reload cues on one frame — measured at 35
- * copies of one sample in 50 ms — which is loud enough to clip the output on
- * its own and carries no more information than a few of them do.
- */
-const MAX_VOICES_PER_WINDOW = 12
+// A starting gunshot should not cut off an earlier shot or be silenced by a
+// burst from players far from the camera.
+const MAX_TRANSIENT_VOICES = 48
+const SAMPLE_GRACE_PERIOD = 0.35
 
 /** Time jump beyond which we assume a seek and drop everything in between. */
 const SEEK_THRESHOLD = 1.0
@@ -46,9 +43,18 @@ export interface AudioOptions {
   volume: number
 }
 
+type SoundPosition = (entity: number, time: number) => THREE.Vector3 | null
+
+interface TransientVoice {
+  source: AudioBufferSourceNode
+  panner?: PannerNode
+  movingEntity: number
+}
+
 export class ReplayAudio {
   private readonly context: AudioContext
   private readonly master: GainNode
+  private readonly limiter: DynamicsCompressorNode
   private readonly baseUrl: string
   /** Decoded samples, and `null` for ones the server named but we cannot serve. */
   private readonly buffers = new Map<string, AudioBuffer | null>()
@@ -56,6 +62,8 @@ export class ReplayAudio {
   private readonly loopVoices = new Map<string, { source: AudioBufferSourceNode; panner: PannerNode }>()
 
   private cues: SoundEvent[] = []
+  private queued: SoundEvent[] = []
+  private readonly transientVoices = new Set<TransientVoice>()
   private egon: Extract<ReplayEffect, { kind: 'egon' }>[] = []
   /** Index of the next cue to consider; playback is a walk over `cues`. */
   private cursor = 0
@@ -63,9 +71,6 @@ export class ReplayAudio {
   private lastTime = 0
   /** Last emission of each `sample|entity` pair, to collapse retriggers. */
   private readonly lastPlayed = new Map<string, number>()
-  /** Start of the window the voice cap is counting over, and its tally. */
-  private voiceWindowAt = 0
-  private voices = 0
 
   private readonly scratch = new THREE.Vector3()
 
@@ -74,7 +79,10 @@ export class ReplayAudio {
     this.context = new AudioContext()
     this.master = this.context.createGain()
     this.master.gain.value = options.volume
-    this.master.connect(this.context.destination)
+    this.limiter = this.context.createDynamicsCompressor()
+    this.limiter.threshold.value = -8
+    this.limiter.ratio.value = 5
+    this.master.connect(this.limiter).connect(this.context.destination)
   }
 
   get volume(): number {
@@ -108,6 +116,9 @@ export class ReplayAudio {
   /** Re-points the cursor after a jump, without playing the skipped cues. */
   seek(time: number): void {
     this.stopLoops()
+    for (const voice of this.transientVoices) voice.source.stop()
+    this.transientVoices.clear()
+    this.queued = []
     this.lastTime = time
     this.lastPlayed.clear()
     let low = 0
@@ -125,10 +136,9 @@ export class ReplayAudio {
   /**
    * Plays everything between the previous frame and `time`.
    *
-   * `positionOf` resolves an entity to where it is right now, since cues
-   * attached to a player carry no coordinates of their own.
+   * The position callback samples the recorded emitter even when it is off camera.
    */
-  update(time: number, camera: THREE.Camera, positionOf: (entity: number) => THREE.Vector3 | null,
+  update(time: number, camera: THREE.Camera, positionOf: SoundPosition,
     charges: readonly GaussCharge[] = []): void {
     if (this.context.state !== 'running') {
       this.lastTime = time
@@ -146,21 +156,46 @@ export class ReplayAudio {
     this.updateListener(camera)
     this.updateLoops(charges, time, positionOf)
 
+    for (const voice of this.transientVoices) {
+      if (!voice.panner || !voice.movingEntity) continue
+      const where = positionOf(voice.movingEntity, time)
+      if (where) this.setPannerPosition(voice.panner, where)
+    }
     while (this.cursor < this.cues.length && this.cues[this.cursor].time <= time) {
-      const cue = this.cues[this.cursor++]
+      this.queued.push(this.cues[this.cursor++])
+    }
 
-      const key = `${cue.path}|${cue.entity}`
-      const previous = this.lastPlayed.get(key)
-      if (previous !== undefined && cue.time - previous < DEDUPE_WINDOW) continue
-      this.lastPlayed.set(key, cue.time)
-
-      if (cue.time - this.voiceWindowAt >= DEDUPE_WINDOW) {
-        this.voiceWindowAt = cue.time
-        this.voices = 0
+    const waiting: SoundEvent[] = []
+    const ready: { cue: SoundEvent; buffer: AudioBuffer; where: THREE.Vector3 | null; priority: number }[] = []
+    for (const cue of this.queued) {
+      if (time - cue.time > SAMPLE_GRACE_PERIOD) continue
+      const buffer = this.buffers.get(cue.path)
+      if (buffer === undefined) {
+        waiting.push(cue)
+        void this.load(cue.path)
+        continue
       }
-      if (++this.voices > MAX_VOICES_PER_WINDOW) continue
+      if (!buffer || cue.volume <= 0) continue
+      const where = cue.attenuation === 0 ? null : cue.origin
+        ? quakeToVector(...cue.origin) : positionOf(cue.entity, cue.time)
+      if (!where && cue.entity > 0 && cue.attenuation !== 0) continue
+      const distance = where?.distanceTo(this.scratch) ?? 0
+      if (distance > MAX_DISTANCE) continue
+      const priority = cue.volume / (1 + distance / REFERENCE_DISTANCE)
+      ready.push({ cue, buffer, where, priority })
+    }
+    this.queued = waiting
 
-      this.play(cue, positionOf)
+    const free = Math.max(0, MAX_TRANSIENT_VOICES - this.transientVoices.size)
+    if (ready.length > free) ready.sort((a, b) => b.priority - a.priority)
+    for (let i = 0, started = 0; i < ready.length && started < free; i++) {
+      const { cue, buffer, where } = ready[i]
+      const key = cue.path + '|' + cue.entity
+      const previous = this.lastPlayed.get(key)
+      if (previous !== undefined && Math.abs(cue.time - previous) < DEDUPE_WINDOW) continue
+      this.lastPlayed.set(key, cue.time)
+      this.play(cue, buffer, where)
+      started++
     }
 
     // The dedupe keys are per entity and sample, so the map would otherwise
@@ -174,7 +209,7 @@ export class ReplayAudio {
     this.lastTime = time
   }
 
-  private updateLoops(charges: readonly GaussCharge[], time: number, positionOf: (slot: number) => THREE.Vector3 | null): void {
+  private updateLoops(charges: readonly GaussCharge[], time: number, positionOf: SoundPosition): void {
     const active = new Set<string>()
     for (const charge of charges) {
       if (time < charge.start || time >= charge.end) continue
@@ -183,11 +218,11 @@ export class ReplayAudio {
         if (sample.time > time) break
         pitch = sample.pitch
       }
-      this.playLoop(GAUSS_SAMPLE, charge.entity, pitch, active, positionOf)
+      this.playLoop(GAUSS_SAMPLE, charge.entity, pitch, active, positionOf(charge.entity, time))
     }
     for (const beam of this.egon) {
       if (time < beam.loopFrom || time >= beam.end) continue
-      this.playLoop(EGON_SAMPLE, beam.entity, beam.wide ? 1.25 : 1, active, positionOf)
+      this.playLoop(EGON_SAMPLE, beam.entity, beam.wide ? 1.25 : 1, active, positionOf(beam.entity, time))
     }
     for (const [key, { source }] of this.loopVoices) {
       if (active.has(key)) continue
@@ -197,11 +232,9 @@ export class ReplayAudio {
   }
 
   private playLoop(path: string, slot: number, pitch: number, active: Set<string>,
-    positionOf: (slot: number) => THREE.Vector3 | null): void {
+    where: THREE.Vector3 | null): void {
     const buffer = this.buffers.get(path)
-    if (!buffer) return
-    const where = positionOf(slot)
-    if (!where) return
+    if (!buffer || !where) return
     const key = path + ':' + slot
     active.add(key)
     let voice = this.loopVoices.get(key)
@@ -210,7 +243,9 @@ export class ReplayAudio {
       source.buffer = buffer
       source.loop = true
       const panner = this.context.createPanner()
+      panner.panningModel = 'equalpower'
       panner.refDistance = REFERENCE_DISTANCE
+      panner.maxDistance = MAX_DISTANCE
       source.connect(panner).connect(this.master)
       source.onended = () => panner.disconnect()
       source.start()
@@ -256,28 +291,16 @@ export class ReplayAudio {
     }
   }
 
-  private play(cue: SoundEvent, positionOf: (entity: number) => THREE.Vector3 | null): void {
-    const buffer = this.buffers.get(cue.path)
-    if (buffer === undefined) {
-      // Not loaded yet. Fetch it so the next one lands; missing this instance
-      // is better than stalling playback on the network.
-      void this.load(cue.path)
-      return
-    }
-    if (buffer === null) return
-
-    const where = cue.origin
-      ? quakeToVector(cue.origin[0], cue.origin[1], cue.origin[2], new THREE.Vector3())
-      : positionOf(cue.entity)
-
+  private play(cue: SoundEvent, buffer: AudioBuffer, where: THREE.Vector3 | null): void {
     const source = this.context.createBufferSource()
     source.buffer = buffer
     source.playbackRate.value = cue.pitch
-
     const gain = this.context.createGain()
     gain.gain.value = cue.volume
+    source.connect(gain)
+    const voice: TransientVoice = { source, movingEntity: cue.origin ? 0 : cue.entity }
 
-    if (where && cue.attenuation !== 0) {
+    if (where) {
       const panner = this.context.createPanner()
       panner.panningModel = 'equalpower'
       panner.distanceModel = 'inverse'
@@ -285,12 +308,17 @@ export class ReplayAudio {
       panner.refDistance = REFERENCE_DISTANCE
       panner.maxDistance = MAX_DISTANCE
       this.setPannerPosition(panner, where)
-      source.connect(gain).connect(panner).connect(this.master)
-    } else {
-      // No position: the world speaking, so play it flat.
-      source.connect(gain).connect(this.master)
-    }
+      gain.connect(panner).connect(this.master)
+      voice.panner = panner
+    } else gain.connect(this.master)
 
+    this.transientVoices.add(voice)
+    source.onended = () => {
+      this.transientVoices.delete(voice)
+      source.disconnect()
+      gain.disconnect()
+      voice.panner?.disconnect()
+    }
     source.start()
   }
 
@@ -322,6 +350,8 @@ export class ReplayAudio {
 
   dispose(): void {
     this.stopLoops()
+    for (const voice of this.transientVoices) voice.source.stop()
+    this.transientVoices.clear()
     void this.context.close()
   }
 }

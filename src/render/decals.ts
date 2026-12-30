@@ -11,6 +11,7 @@ type Placement = { position: THREE.Vector3; rotation: THREE.Quaternion };
 type MarkMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
 
 const MAX_MARKS = 80
+const PROJECTIONS_PER_FRAME = 2
 const NORMAL = new THREE.Vector3(0, 0, 1)
 const DIRECTIONS = [
   new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 1, 0),
@@ -58,11 +59,24 @@ export class ReplayDecals {
     }
 
     let shown = 0
-    for (let i = Math.max(0, low - MAX_MARKS); i < low; i++) {
+    let projected = 0
+    // A seek can reveal dozens of previously unseen marks. Project the
+    // newest first and spread the raycasts over multiple animation frames.
+    for (let i = low - 1; i >= Math.max(0, low - MAX_MARKS); i--) {
       const cue = this.cues[i]
       const name = this.names.get(cue.decal)
       const texture = name && this.texture(name)
       if (!texture) continue
+
+      let placement = this.placements.get(cue)
+      if (placement === undefined) {
+        if (projected >= PROJECTIONS_PER_FRAME) continue
+        projected++
+        placement = this.project(map, cue)
+        this.placements.set(cue, placement)
+      }
+      if (!placement) continue
+
       let mesh = this.meshes[shown++]
       if (!mesh) {
         mesh = new THREE.Mesh(this.geometry, new THREE.MeshBasicMaterial({
@@ -74,23 +88,15 @@ export class ReplayDecals {
       }
       if (mesh.userData.cue !== cue) {
         mesh.userData.cue = cue
-        let placement = this.placements.get(cue)
-        if (placement === undefined) {
-          placement = this.project(map, cue)
-          this.placements.set(cue, placement)
-        }
-        if (placement) {
-          mesh.position.copy(placement.position)
-          mesh.quaternion.copy(placement.rotation)
-          mesh.scale.set(texture.image.width, texture.image.height, 1)
-        }
-        mesh.userData.onSurface = Boolean(placement)
+        mesh.position.copy(placement.position)
+        mesh.quaternion.copy(placement.rotation)
+        mesh.scale.set(texture.image.width, texture.image.height, 1)
       }
       if (mesh.material.map !== texture) {
         mesh.material.map = texture
         mesh.material.needsUpdate = true
       }
-      mesh.visible = mesh.userData.onSurface
+      mesh.visible = true
     }
   }
 
