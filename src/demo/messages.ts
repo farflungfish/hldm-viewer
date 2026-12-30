@@ -79,6 +79,8 @@ const SND_LARGE_INDEX = 1 << 2
 const SND_PITCH = 1 << 3
 const SND_SENTENCE = 1 << 4
 const SND_STOP = 1 << 5
+const SND_CHANGE_VOLUME = 1 << 6
+const SND_CHANGE_PITCH = 1 << 7
 
 /** One `svc_sound`: the server telling the client to play a precached sample. */
 export interface SoundCue {
@@ -328,7 +330,7 @@ function readServerMessage(r: ByteReader, type: number, state: ParserState, sink
       return
 
     case SVC.SPAWNSTATICSOUND:
-      r.skip(14)
+      readStaticSound(r, sink)
       return
 
     case SVC.FINALE:
@@ -510,6 +512,19 @@ function readSound(r: ByteReader, sink: MessageSink): void {
   if (!(flags & SND_STOP)) {
     sink.onSound?.({ index, sentence: (flags & SND_SENTENCE) !== 0, entity, origin, volume, pitch })
   }
+}
+
+function readStaticSound(r: ByteReader, sink: MessageSink): void {
+  // GoldSrc uses 16-bit positions in eighths of a unit for ambient emitters.
+  const origin: [number, number, number] = [r.i16() / 8, r.i16() / 8, r.i16() / 8]
+  const index = r.u16()
+  const volume = r.u8() / 255
+  r.skip(1) // attenuation
+  const entity = r.u16()
+  const pitch = r.u8()
+  const flags = r.u8()
+  if (flags & (SND_STOP | SND_CHANGE_VOLUME | SND_CHANGE_PITCH)) return
+  sink.onSound?.({ index, sentence: (flags & SND_SENTENCE) !== 0, entity, origin, volume, pitch })
 }
 
 function readEvents(r: ByteReader, state: ParserState, sink: MessageSink): void {
