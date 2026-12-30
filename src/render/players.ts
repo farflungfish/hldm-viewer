@@ -52,6 +52,8 @@ const TAG_MAX_DISTANCE = 2600
 const GAIT_MOVING_SPEED = 12
 /** How fast the body swings round to the direction of travel, per second. */
 const GAIT_TURN_RATE = 8
+/** A delta batch can repeat a position for a few packets between movement samples. */
+const POSITION_BLEND_WINDOW = 0.08
 
 export interface PlayerPose {
   present: boolean
@@ -90,11 +92,30 @@ export function samplePlayer(player: ReplayPlayer, time: number, out: PlayerPose
   const alpha = hasNext && span > 1e-6 ? Math.min((time - t0) / span, 1) : 0
   const next = (index + 1) * PLAYER_STRIDE
 
-  const lerp = (component: number): number => {
-    const a = track.data[base + component]
-    if (!hasNext) return a
-    return a + (track.data[next + component] - a) * alpha
+  let positionStart = index
+  let positionEnd = hasNext ? index + 1 : index
+  const samePosition = (sample: number): boolean => {
+    const at = sample * PLAYER_STRIDE
+    return track.data[at + P_X] === track.data[base + P_X] &&
+      track.data[at + P_Y] === track.data[base + P_Y] &&
+      track.data[at + P_Z] === track.data[base + P_Z]
   }
+  if (hasNext && span <= POSITION_BLEND_WINDOW) {
+    let change = positionEnd
+    while (change + 1 < track.count && samePosition(change) &&
+        track.times[change + 1] - t0 <= POSITION_BLEND_WINDOW) change++
+    if (!samePosition(change) && !isPositionJump(track, index, change)) {
+      positionEnd = change
+      while (positionStart > 0 && track.times[positionEnd] - track.times[positionStart - 1] <= POSITION_BLEND_WINDOW &&
+          samePosition(positionStart - 1)) positionStart--
+    }
+  }
+  const positionSpan = track.times[positionEnd] - track.times[positionStart]
+  const positionAlpha = positionSpan > 1e-6 ? (time - track.times[positionStart]) / positionSpan : 0
+  const from = positionStart * PLAYER_STRIDE
+  const to = positionEnd * PLAYER_STRIDE
+  const lerp = (component: number): number =>
+    THREE.MathUtils.lerp(track.data[from + component], track.data[to + component], positionAlpha)
 
   const x = lerp(P_X)
   const y = lerp(P_Y)
@@ -114,10 +135,10 @@ export function samplePlayer(player: ReplayPlayer, time: number, out: PlayerPose
     360
   )
 
-  if (hasNext && span > 1e-6) {
-    const dx = track.data[next + P_X] - track.data[base + P_X]
-    const dy = track.data[next + P_Y] - track.data[base + P_Y]
-    out.speed = Math.hypot(dx, dy) / span
+  if (positionSpan > 1e-6) {
+    const dx = track.data[to + P_X] - track.data[from + P_X]
+    const dy = track.data[to + P_Y] - track.data[from + P_Y]
+    out.speed = Math.hypot(dx, dy) / positionSpan
     // Quake yaw 0 faces +X, and the track is still in Quake coordinates here.
     out.moveYaw = out.speed > 1e-3 ? THREE.MathUtils.radToDeg(Math.atan2(dy, dx)) : out.yaw
   } else {
@@ -255,6 +276,7 @@ export class PlayerActor {
   private gaitPhase = 0
   /** Direction the body faces, which lags the view while moving. */
   private gaitYaw = 0
+  private lastPoseTime = NaN
   /** Bone-controller dials, slots 0..3 being the torso twist. */
   private readonly controllers = [0.5, 0.5, 0.5, 0.5]
   private readonly fallback: THREE.Mesh
@@ -312,9 +334,21 @@ export class PlayerActor {
     return teamAt(this.player, time)
   }
 
-  update(pose: PlayerPose, delta: number): void {
+  update(pose: PlayerPose, time: number): void {
     this.root.visible = pose.present
-    if (!pose.present) return
+    if (!pose.present) {
+      this.lastPoseTime = NaN
+      return
+    }
+    const elapsed = time - this.lastPoseTime
+    this.lastPoseTime = time
+    const continuous = elapsed >= 0 && elapsed <= 0.16 &&
+      this.root.position.distanceToSquared(pose.position) <= 96 ** 2
+    if (!continuous) {
+      this.gaitYaw = pose.yaw
+      this.gaitPhase = 0
+    }
+    const delta = continuous ? elapsed : 0
 
     this.root.position.copy(pose.position)
     const gaitYaw = this.updateGaitYaw(pose, delta)
@@ -330,20 +364,24 @@ export class PlayerActor {
     const instance = this.instance
     if (!instance) return
 
-    const studio = this.studioFrames(instance, pose)
-    this.advanceGait(instance, studio.gaitSequence, pose.speed, delta)
+    const studio = this.studioFrames(instance, pose, delta)
     instance.applyPose(
       studio.sequence,
       studio.frame,
       studio.gaitSequence,
       studio.gaitFrame,
       studio.blend,
-      this.controllers
+      this.controllers,
+      continuous ? delta : NaN
     )
 
     // The gun must be posed after the player, since it rides those bones.
     this.ensureWeapon(pose.weaponModelIndex)
     this.weapon?.followSkeleton(instance)
+  }
+
+  resetMotion(): void {
+    this.lastPoseTime = NaN
   }
 
   /**
@@ -431,7 +469,7 @@ export class PlayerActor {
     }
     const stride = sequence.linearMovement?.[0] ?? 0
     if (stride > 1) {
-      this.gaitPhase += ((speed * delta) / stride) * sequence.frameCount
+      this.gaitPhase += ((speed * delta) / stride) * (sequence.frameCount - 1)
     } else if (speed > GAIT_MOVING_SPEED) {
       // An idle-in-place cycle carries no distance; run it at its own rate.
       this.gaitPhase += delta * sequence.fps
@@ -440,18 +478,23 @@ export class PlayerActor {
 
   private studioFrames(
     instance: StudioInstance,
-    pose: PlayerPose
+    pose: PlayerPose,
+    delta: number
   ): { sequence: number; frame: number; gaitSequence: number; gaitFrame: number; blend: number } {
     const sequences = instance.sequenceInfo
     const sequence = Math.max(0, Math.min(Math.round(pose.sequence), sequences.length - 1))
     const gaitSequence = Math.max(0, Math.min(Math.round(pose.gaitSequence), sequences.length - 1))
 
     // The engine transmits `frame` as 0..255 across the whole sequence.
-    const frameCount = sequences[sequence]?.frameCount ?? 1
-    const frame = (pose.frame / 256) * Math.max(frameCount - 1, 0)
+    const clip = sequences[sequence]
+    const frameCount = clip?.frameCount ?? 1
+    const phase = (clip?.flags ?? 0) & 1 ? THREE.MathUtils.euclideanModulo(pose.frame, 256)
+      : THREE.MathUtils.clamp(pose.frame, 0, 255)
+    const frame = (phase / 256) * Math.max(frameCount - 1, 0)
 
-    const gaitFrameCount = sequences[gaitSequence]?.frameCount ?? 1
-    const gaitFrame = gaitFrameCount > 1 ? ((this.gaitPhase % gaitFrameCount) + gaitFrameCount) % gaitFrameCount : 0
+    this.advanceGait(instance, gaitSequence, pose.speed, delta)
+    const gaitPeriod = Math.max((sequences[gaitSequence]?.frameCount ?? 1) - 1, 1)
+    const gaitFrame = THREE.MathUtils.euclideanModulo(this.gaitPhase, gaitPeriod)
 
     // Where along the aim sequence's blend axis this player is looking. The
     // model declares the range that axis spans — -90..90 degrees of pitch for

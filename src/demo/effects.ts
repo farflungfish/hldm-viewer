@@ -5,7 +5,7 @@ export type Position = [number, number, number]
 export type EffectCue =
   | { kind: 'burst' | 'smoke'; origin: Position; sprite: number; scale: number; rate: number; flags: number }
   | { kind: 'trail'; entity: number; sprite: number; life: number; width: number; color: number; alpha: number }
-  | { kind: 'blood'; origin: Position; sprite: number; spray: number; scale: number }
+  | { kind: 'blood'; origin: Position; sprite: number; spray: number; colorIndex: number; scale: number }
   | { kind: 'sprite'; origin: Position; sprite: number; scale: number; alpha: number }
   | { kind: 'wave'; origin: Position; end: Position; sprite: number; frame: number; rate: number;
       life: number; width: number; color: number; alpha: number }
@@ -91,9 +91,7 @@ export function decodeTempEffect(type: number, payload: Uint8Array): EffectCue |
       const origin = position(r)
       const spray = r.u16()
       const sprite = r.u16()
-      r.u8() // palette tint; the sprite carries its own colors
-      return { kind: 'blood', origin, spray, sprite,
-        scale: r.u8() }
+      return { kind: 'blood', origin, spray, sprite, colorIndex: r.u8(), scale: r.u8() }
     }
   }
 }

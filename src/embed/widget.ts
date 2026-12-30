@@ -266,8 +266,7 @@ export class CsViewer {
     if (!this.replay) return
     this.time = Math.min(Math.max(seconds, 0), this.replay.duration)
     this.viewer.audio.seek(this.time)
-    // A seek is a cut, not a move: don't sweep the camera across the map.
-    this.viewer.rig.reframe()
+    this.viewer.resetMotion()
     this.syncTransport(true)
   }
 

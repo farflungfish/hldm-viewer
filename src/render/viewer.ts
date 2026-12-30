@@ -70,7 +70,6 @@ export class Viewer {
   private readonly lightPositions = new WeakMap<PlayerActor, THREE.Vector3>()
   private readonly sourcePose = createPose()
 
-  private lastFrameAt = performance.now()
   private running = false
   private readonly options: ViewerOptions
 
@@ -275,18 +274,20 @@ export class Viewer {
     return out
   }
 
+  /** A seek starts a fresh pose and camera shot. */
+  resetMotion(): void {
+    for (const actor of this.actors.values()) actor.resetMotion()
+    this.rig.reframe()
+  }
+
   /** Draws one frame at replay time `time`. */
   render(time: number): void {
-    const now = performance.now()
-    const delta = Math.min((now - this.lastFrameAt) / 1000, 0.1)
-    this.lastFrameAt = now
-
     let followTarget: { position: THREE.Vector3; pitch: number; yaw: number } | null = null
     const present: number[] = []
 
     for (const [slot, actor] of this.actors) {
       const pose = samplePlayer(actor.player, time, this.pose)
-      actor.update(pose, delta)
+      actor.update(pose, time)
       if (pose.present) present.push(slot)
 
       if (slot === this.followSlot && pose.present) {

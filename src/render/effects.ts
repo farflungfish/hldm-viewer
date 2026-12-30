@@ -17,6 +17,9 @@ const GAUSS_DURATION = 0.16
 const UP = new THREE.Vector3(0, 0, 1)
 const DOWN = new THREE.Vector3(0, -1, 0)
 const BLOOD_MARK_LIMIT = 64
+// The stock blood sprites are grayscale; the event supplies their color.
+const bloodTint = (index: number): number => index === 0 ? 0x151515
+  : index >= 195 && index <= 198 ? 0xb3a128 : 0xb51d16
 
 export class ReplayEffects {
   readonly root = new THREE.Group()
@@ -29,6 +32,8 @@ export class ReplayEffects {
     new THREE.MeshBasicMaterial({ color: 0xffdb87, transparent: true, depthWrite: false,
       blending: THREE.AdditiveBlending }))
   private readonly point = new THREE.Vector3()
+  private readonly trailStart = new THREE.Vector3()
+  private readonly trailDirection = new THREE.Vector3()
   private readonly pose = createPose()
   private readonly ray = new THREE.Raycaster()
   private readonly stainGeometry = new THREE.PlaneGeometry(1, 1)
@@ -166,9 +171,10 @@ export class ReplayEffects {
         quakeToVector(...effect.origin, this.point)
         this.point.y += age * 18
         const opacity = 1 - age / 0.75
-        if (spray) this.sprites.draw(spray, this.point, Math.floor(age * 16), effect.scale / 18, opacity)
+        const tint = bloodTint(effect.colorIndex)
+        if (spray) this.sprites.draw(spray, this.point, Math.floor(age * 16), effect.scale / 18, opacity, tint)
         this.point.y -= age * 20
-        this.sprites.draw(path, this.point, Math.floor(age * 12), effect.scale / 12, opacity)
+        this.sprites.draw(path, this.point, Math.floor(age * 12), effect.scale / 12, opacity, tint)
         continue
       }
 
@@ -282,6 +288,7 @@ export class ReplayEffects {
       }
       drawn++
       if (stain.userData.effect !== effect) {
+        stain.material.color.setHex(bloodTint(effect.colorIndex))
         quakeToVector(...effect.origin, this.point)
         this.point.y += 4
         this.ray.set(this.point, DOWN)
@@ -372,17 +379,34 @@ export class ReplayEffects {
     const until = Math.max(effect.time, time - effect.life)
     // A follow effect stays attached for the lifetime of the projectile.
     // Stop at a removal marker or another model if the slot was later reused.
-    const origin = track.indexAt(effect.time)
-    const model = origin >= 0 ? track.data[origin * track.stride] : 0
-    if (!model) return
-    while (index >= 0 && track.data[index * track.stride] === 0 && track.times[index] >= until) index--
-    for (let drawn = 0; index >= 0 && track.times[index] >= until && drawn < 32; index--, drawn++) {
+    let origin = Math.max(0, track.indexAt(effect.time))
+    if (!track.valueAt(origin, 0)) origin++
+    const model = track.valueAt(origin, 0)
+    const texture = this.sprites.frame(path, 0)?.texture
+    if (!model || !texture || effect.width <= 0) return
+    while (index > origin && track.valueAt(index, 0) === 0 && track.times[index] >= until) index--
+    for (let drawn = 0; index > origin && track.times[index] >= until && drawn < 32; index--) {
       const at = index * track.stride
-      if (track.data[at] !== model) break
-      const age = time - track.times[index]
+      const before = at - track.stride
+      if (track.data[at] !== model || track.data[before] !== model) break
+      const span = track.times[index] - track.times[index - 1]
+      if (span <= 0 || span > 0.2) break
       quakeToVector(track.data[at + 1], track.data[at + 2], track.data[at + 3], this.point)
-      this.sprites.draw(path, this.point, Math.floor(age * 5), (effect.width / 32) * (1 + age * 0.5),
-        effect.alpha * (1 - age / effect.life) * 0.65, effect.color)
+      quakeToVector(track.data[before + 1], track.data[before + 2], track.data[before + 3], this.trailStart)
+      if (track.times[index - 1] < until) {
+        this.trailStart.lerp(this.point, (until - track.times[index - 1]) / span)
+      }
+      const length = this.trailDirection.subVectors(this.point, this.trailStart).length()
+      if (length < 0.1) continue
+      if (length > Math.max(96, span * 3000)) break
+      const age = time - track.times[index]
+      const mesh = this.cylinderMesh(texture, effect.color, effect.alpha * (1 - age / effect.life) * 0.65)
+      mesh.name = 'projectile-trail'
+      mesh.position.copy(this.trailStart).lerp(this.point, 0.5)
+      mesh.quaternion.setFromUnitVectors(WORLD_UP, this.trailDirection.multiplyScalar(1 / length))
+      const radius = Math.max(0.25, effect.width / 2)
+      mesh.scale.set(radius, length, radius)
+      drawn++
     }
   }
 

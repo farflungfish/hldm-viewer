@@ -51,6 +51,7 @@ const WORLD_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D diffuseMap;
   uniform sampler2D lightmap;
   uniform float brightness;
+  uniform float surfaceOpacity;
   uniform bool masked;
   varying vec2 vUv;
   varying vec2 vLightmapUv;
@@ -59,7 +60,7 @@ const WORLD_FRAGMENT_SHADER = /* glsl */ `
     if (masked && albedo.a < 0.5) discard;
     vec3 baked = texture2D(lightmap, vLightmapUv).rgb;
     vec3 light = mix(vec3(0.15), vec3(1.0), pow(baked, vec3(0.72)));
-    gl_FragColor = vec4(albedo.rgb * light * brightness, 1.0);
+    gl_FragColor = vec4(albedo.rgb * light * brightness, surfaceOpacity);
     #include <colorspace_fragment>
   }
 `
@@ -102,11 +103,13 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
   // Brush entities (doors, breakables, glass) are separate BSP models placed
   // by an entity's origin; collect those offsets so they land in the map.
   const modelOffsets = new Map<number, [number, number, number]>()
+  const modelEntities = new Map<number, (typeof bsp.entities)[number]>()
   for (const entity of bsp.entities) {
     const model = entity.model
     if (!model || !model.startsWith('*')) continue
     const index = Number.parseInt(model.slice(1), 10)
     if (!Number.isFinite(index)) continue
+    modelEntities.set(index, entity)
     const origin = entity.origin?.split(/\s+/).map(Number)
     if (origin && origin.length === 3 && origin.every(Number.isFinite)) {
       modelOffsets.set(index, origin as [number, number, number])
@@ -221,6 +224,12 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
     for (const [textureIndex, group] of geometryByTexture) {
       if (group.indices.length === 0) continue
       const texture = bsp.textures[textureIndex]
+      const entity = modelEntities.get(modelIndex)
+      const liquid = texture.name.startsWith('!') || entity?.classname === 'func_water'
+      const amount = Number(entity?.renderamt ?? 255)
+      const opacity = liquid && entity?.rendermode === '2' && Number.isFinite(amount)
+        ? THREE.MathUtils.clamp(amount / 255, 0, 1)
+        : liquid && modelIndex === 0 ? 0.65 : 1
 
       let diffuse = diffuseTextures.get(textureIndex)
       if (!diffuse) {
@@ -253,10 +262,13 @@ export function buildMapScene(bsp: Bsp): BuiltMap {
           diffuseMap: { value: diffuse },
           lightmap: { value: atlasTexture },
           brightness: { value: 1.0 },
+          surfaceOpacity: { value: opacity },
           masked: { value: texture.name.startsWith('{') }
         },
         vertexShader: WORLD_VERTEX_SHADER,
         fragmentShader: WORLD_FRAGMENT_SHADER,
+        transparent: opacity < 1,
+        depthWrite: opacity === 1,
         // Quake winds a front face clockwise; OpenGL calls that a back face.
         // Measured on de_inferno, 9342 of 9347 faces are wound opposite their
         // outward normal, so single-sided rendering makes it a coin-flip whether
