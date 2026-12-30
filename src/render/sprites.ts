@@ -91,6 +91,11 @@ export class ReplaySprites {
     }).catch(error => console.warn(`Could not load sprite ${path}:`, error.message))
   }
 
+  frame(path: string, index: number): SpriteFrame | undefined {
+    const frames = this.sheets.get(path)?.frames
+    return frames?.[Math.min(index, frames.length - 1)]
+  }
+
   begin(): void {
     for (let i = 0; i < this.used; i++) this.pool[i].visible = false
     this.used = 0

@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import type { GaussCharge } from '../demo/weapons.ts'
 import type { SoundEvent } from '../demo/replay.ts'
 import { quakeToVector } from './coords.ts'
 
@@ -36,6 +37,7 @@ const MAX_VOICES_PER_WINDOW = 12
 
 /** Time jump beyond which we assume a seek and drop everything in between. */
 const SEEK_THRESHOLD = 1.0
+const GAUSS_SAMPLE = 'ambience/pulsemachine.wav'
 
 export interface AudioOptions {
   baseUrl: string
@@ -49,6 +51,7 @@ export class ReplayAudio {
   /** Decoded samples, and `null` for ones the server named but we cannot serve. */
   private readonly buffers = new Map<string, AudioBuffer | null>()
   private readonly pending = new Set<string>()
+  private readonly chargeVoices = new Map<number, { source: AudioBufferSourceNode; panner: PannerNode }>()
 
   private cues: SoundEvent[] = []
   /** Index of the next cue to consider; playback is a walk over `cues`. */
@@ -91,13 +94,15 @@ export class ReplayAudio {
     if (this.context.state === 'running') void this.context.suspend()
   }
 
-  setReplay(sounds: SoundEvent[], time: number): void {
+  setReplay(sounds: SoundEvent[], time: number, hasCharges = false): void {
+    if (hasCharges && !this.buffers.has(GAUSS_SAMPLE)) void this.load(GAUSS_SAMPLE)
     this.cues = sounds
     this.seek(time)
   }
 
   /** Re-points the cursor after a jump, without playing the skipped cues. */
   seek(time: number): void {
+    this.stopCharges()
     this.lastTime = time
     this.lastPlayed.clear()
     let low = 0
@@ -118,7 +123,8 @@ export class ReplayAudio {
    * `positionOf` resolves an entity to where it is right now, since cues
    * attached to a player carry no coordinates of their own.
    */
-  update(time: number, camera: THREE.Camera, positionOf: (entity: number) => THREE.Vector3 | null): void {
+  update(time: number, camera: THREE.Camera, positionOf: (entity: number) => THREE.Vector3 | null,
+    charges: readonly GaussCharge[] = []): void {
     if (this.context.state !== 'running') {
       this.lastTime = time
       return
@@ -133,6 +139,7 @@ export class ReplayAudio {
 
     this.preload(time)
     this.updateListener(camera)
+    this.updateCharges(charges, time, positionOf)
 
     while (this.cursor < this.cues.length && this.cues[this.cursor].time <= time) {
       const cue = this.cues[this.cursor++]
@@ -160,6 +167,46 @@ export class ReplayAudio {
     }
 
     this.lastTime = time
+  }
+
+  private updateCharges(charges: readonly GaussCharge[], time: number, positionOf: (slot: number) => THREE.Vector3 | null): void {
+    const active = new Set<number>()
+    const buffer = this.buffers.get(GAUSS_SAMPLE)
+    if (buffer) for (const charge of charges) {
+      if (time < charge.start || time >= charge.end) continue
+      const where = positionOf(charge.entity)
+      if (!where) continue
+      active.add(charge.entity)
+      let voice = this.chargeVoices.get(charge.entity)
+      if (!voice) {
+        const source = this.context.createBufferSource()
+        source.buffer = buffer
+        source.loop = true
+        const panner = this.context.createPanner()
+        panner.refDistance = REFERENCE_DISTANCE
+        source.connect(panner).connect(this.master)
+        source.onended = () => panner.disconnect()
+        source.start()
+        this.chargeVoices.set(charge.entity, voice = { source, panner })
+      }
+      this.setPannerPosition(voice.panner, where)
+      let pitch = 1
+      for (const sample of charge.pitches) {
+        if (sample.time > time) break
+        pitch = sample.pitch
+      }
+      voice.source.playbackRate.value = pitch
+    }
+    for (const [slot, { source }] of this.chargeVoices) {
+      if (active.has(slot)) continue
+      source.stop()
+      this.chargeVoices.delete(slot)
+    }
+  }
+
+  private stopCharges(): void {
+    for (const { source } of this.chargeVoices.values()) source.stop()
+    this.chargeVoices.clear()
   }
 
   private preload(time: number): void {
@@ -220,14 +267,7 @@ export class ReplayAudio {
       panner.distanceModel = 'inverse'
       panner.refDistance = REFERENCE_DISTANCE
       panner.maxDistance = MAX_DISTANCE
-      // As with the listener, Safari only has the deprecated setter.
-      if (panner.positionX) {
-        panner.positionX.value = where.x
-        panner.positionY.value = where.y
-        panner.positionZ.value = where.z
-      } else {
-        panner.setPosition(where.x, where.y, where.z)
-      }
+      this.setPannerPosition(panner, where)
       source.connect(gain).connect(panner).connect(this.master)
     } else {
       // No position: the world speaking, so play it flat.
@@ -235,6 +275,16 @@ export class ReplayAudio {
     }
 
     source.start()
+  }
+
+  private setPannerPosition(panner: PannerNode, where: THREE.Vector3): void {
+    if (panner.positionX) {
+      panner.positionX.value = where.x
+      panner.positionY.value = where.y
+      panner.positionZ.value = where.z
+    } else {
+      panner.setPosition(where.x, where.y, where.z)
+    }
   }
 
   private async load(path: string): Promise<void> {
@@ -254,6 +304,7 @@ export class ReplayAudio {
   }
 
   dispose(): void {
+    this.stopCharges()
     void this.context.close()
   }
 }

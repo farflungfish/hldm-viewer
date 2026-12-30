@@ -115,6 +115,7 @@ export interface EventCue {
   angles: [number, number, number] | null
   primary: boolean
   stop: boolean
+  intParam: number
   /** Seconds the client should wait before playing it. */
   delay: number
 }
@@ -298,7 +299,7 @@ function readServerMessage(r: ByteReader, type: number, state: ParserState, sink
       return
 
     case SVC.EVENT_RELIABLE:
-      readEventReliable(r, state)
+      readEventReliable(r, state, sink)
       return
 
     case SVC.SPAWNBASELINE:
@@ -527,29 +528,31 @@ function readEvents(r: ByteReader, state: ParserState, sink: MessageSink): void 
     // Sent as 1/100ths of a second.
     const delay = bs.read(1) ? bs.read(16) / 100 : 0
 
-    const at = (key: string): number => (typeof args?.[key] === 'number' ? (args[key] as number) : 0)
-    const hasOrigin = args !== null && ('origin[0]' in args || 'origin[1]' in args || 'origin[2]' in args)
-    sink.onEvent?.({
-      index,
-      entity: at('entindex'),
-      packetIndex,
-      origin: hasOrigin ? [at('origin[0]'), at('origin[1]'), at('origin[2]')] : null,
-      angles: args && ("angles[0]" in args || "angles[1]" in args || "angles[2]" in args)
-        ? [at("angles[0]"), at("angles[1]"), at("angles[2]")] : null,
-      primary: Boolean(at("bparam1")),
-      stop: Boolean(at("bparam2")),
-      delay
-    })
+    sendEvent(index, packetIndex, args, delay, sink)
   }
   r.seek(bs.byteAlignedEnd())
 }
 
-function readEventReliable(r: ByteReader, state: ParserState): void {
+function readEventReliable(r: ByteReader, state: ParserState, sink: MessageSink): void {
   const bs = new BitReader(r.bytes, r.offset)
-  bs.skip(10) // event index
-  readDelta(bs, state.deltas.event_t)
-  if (bs.read(1)) bs.skip(16) // delay
+  const index = bs.read(10)
+  const args = readDelta(bs, state.deltas.event_t)
+  const delay = bs.read(1) ? bs.read(16) / 100 : 0
+  sendEvent(index, -1, args, delay, sink)
   r.seek(bs.byteAlignedEnd())
+}
+
+function sendEvent(index: number, packetIndex: number, args: DeltaValues | null, delay: number, sink: MessageSink): void {
+  if (!sink.onEvent) return
+  const at = (key: string): number => (typeof args?.[key] === 'number' ? (args[key] as number) : 0)
+  const vector = (name: string): [number, number, number] | null => {
+    const axes = [`${name}[0]`, `${name}[1]`, `${name}[2]`] as const
+    return args && axes.some(axis => axis in args) ? [at(axes[0]), at(axes[1]), at(axes[2])] : null
+  }
+  sink.onEvent({
+    index, entity: at('entindex'), packetIndex, origin: vector('origin'), angles: vector('angles'),
+    primary: Boolean(at('bparam1')), stop: Boolean(at('bparam2')), intParam: at('iparam1'), delay
+  })
 }
 
 function readClientData(r: ByteReader, state: ParserState): void {

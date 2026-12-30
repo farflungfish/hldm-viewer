@@ -121,6 +121,7 @@ export class CsViewer {
     volume: HTMLInputElement
     mode: HTMLSelectElement
     follow: HTMLSelectElement
+    fullscreen: HTMLButtonElement
   }
 
   private replay: Replay | null = null
@@ -196,6 +197,8 @@ export class CsViewer {
       models: new Map(parsed.models),
       world: new Map(parsed.world.map(([index, track]) => [index, deserializeTrack(track)])),
       effects: parsed.effects,
+      weaponShots: parsed.weaponShots,
+      charges: parsed.charges,
       kills: parsed.kills,
       chat: parsed.chat,
       rounds: parsed.rounds,
@@ -218,6 +221,7 @@ export class CsViewer {
     this.ui.loading.hidden = true
     this.ui.sidebar.hidden = !this.options.roster
     this.ui.controls.hidden = !this.options.controls
+    this.ui.fullscreen.hidden = !this.options.controls
 
     this.time = Math.min(Math.max(this.options.startTime, 0), this.replay.duration)
     this.viewer.audio.seek(this.time)
@@ -325,6 +329,9 @@ export class CsViewer {
     this.resizeObserver?.disconnect()
     window.removeEventListener('keydown', this.onKeyDown)
     window.removeEventListener('keyup', this.onKeyUp)
+    document.removeEventListener('fullscreenchange', this.updateFullscreen)
+    this.element.removeAttribute('data-replay-fullscreen')
+    if (document.fullscreenElement === this.element) void document.exitFullscreen().catch(() => {})
     this.listeners.clear()
     this.shadow.replaceChildren()
   }
@@ -543,7 +550,32 @@ export class CsViewer {
     this.resizeObserver.observe(this.element)
   }
 
+  private updateFullscreen = (): void => {
+    const active = document.fullscreenElement === this.element || this.element.hasAttribute('data-replay-fullscreen')
+    this.ui.fullscreen.textContent = active ? 'Exit full screen' : 'Full screen'
+    this.ui.fullscreen.setAttribute('aria-pressed', String(active))
+  }
+
+  private async toggleFullscreen(): Promise<void> {
+    if (this.element.hasAttribute('data-replay-fullscreen')) {
+      this.element.removeAttribute('data-replay-fullscreen')
+    } else if (document.fullscreenElement === this.element) {
+      await document.exitFullscreen().catch(() => {})
+    } else if (typeof this.element.requestFullscreen === 'function') {
+      try { await this.element.requestFullscreen() }
+      catch { if (!this.destroyed) this.element.setAttribute('data-replay-fullscreen', '') }
+    } else {
+      this.element.setAttribute('data-replay-fullscreen', '')
+    }
+    this.updateFullscreen()
+  }
+
   private onKeyDown = (event: KeyboardEvent): void => {
+    if (event.code === 'Escape' && this.element.hasAttribute('data-replay-fullscreen')) {
+      this.element.removeAttribute('data-replay-fullscreen')
+      this.updateFullscreen()
+      return
+    }
     if (!this.options.keyboard || !this.replay) return
     // Only steal keys while the pointer is over the widget, so a page with
     // several viewers (or a form) keeps behaving sanely.
@@ -612,6 +644,8 @@ export class CsViewer {
     )
 
     this.ui.play.addEventListener('click', () => this.toggle())
+    this.ui.fullscreen.addEventListener('click', () => void this.toggleFullscreen())
+    document.addEventListener('fullscreenchange', this.updateFullscreen)
     this.ui.scrubber.addEventListener('input', () => {
       if (!this.replay) return
       this.seek((Number(this.ui.scrubber.value) / 1000) * this.replay.duration)
@@ -733,12 +767,17 @@ export class CsViewer {
       labelled('Follow', follow, true)
     )
 
-    this.shadow.append(canvas, sidebar, hud, controls, loading, error)
+    const fullscreen = el('button', 'icon-button fullscreen') as HTMLButtonElement
+    fullscreen.type = 'button'
+    fullscreen.hidden = true
+    fullscreen.textContent = 'Full screen'
+    fullscreen.setAttribute('aria-pressed', 'false')
+    this.shadow.append(canvas, sidebar, hud, controls, fullscreen, loading, error)
 
     return {
       canvas, loading, loadingBar, loadingStage, error, errorText,
       sidebar, matchMap, matchServer, roster, feedTitle, feed, banner,
-      controls, play, time, duration, scrubber, speed, brightness, mute, volume, mode, follow
+      controls, play, time, duration, scrubber, speed, brightness, mute, volume, mode, follow, fullscreen
     }
   }
 }

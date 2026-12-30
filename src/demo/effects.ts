@@ -6,6 +6,8 @@ export type EffectCue =
   | { kind: 'burst' | 'smoke'; origin: Position; sprite: number; scale: number; rate: number; flags: number }
   | { kind: 'trail'; entity: number; sprite: number; life: number; width: number; color: number; alpha: number }
   | { kind: 'blood'; origin: Position; sprite: number; spray: number; scale: number }
+  | { kind: 'gibs'; origin: Position; model: number; speed: number; count: number; life: number }
+  | { kind: 'sparks'; origin: Position }
   | { kind: 'gauss'; entity: number; origin: Position | null; angles: Position | null; primary: boolean }
 
 export type ReplayEffect = EffectCue & { time: number }
@@ -30,6 +32,11 @@ export function decodeTempEffect(type: number, payload: Uint8Array): EffectCue |
       const color = (r.u8() << 16) | (r.u8() << 8) | r.u8()
       return { kind: 'trail', entity, sprite, life, width, color, alpha: r.u8() / 255 }
     }
+    case 9:
+      return { kind: 'sparks', origin: position(r) }
+    case 107:
+      return { kind: 'gibs', origin: position(r), speed: r.i16() / 8, model: r.u16(),
+        count: Math.min(r.u16(), 12), life: r.u8() / 10 }
     case 115: {
       const origin = position(r)
       const spray = r.u16()

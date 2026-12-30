@@ -217,7 +217,7 @@ for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/player\/[^/]+\/[
 // Weapon models. `p_*` are the ones held in a player's hands, and are what the
 // demo's `weaponmodel` field actually points at; `w_*` are the dropped pickups.
 console.log('\nWeapon models:')
-for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/(?:[pvw]_[a-z0-9_]+|rpgrocket|grenade)\.mdl$/i.test(n))) {
+for (const name of zip.list((n) => /^(?:valve|cstrike)\/models\/(?:[pvw]_[a-z0-9_]+|rpgrocket|grenade|[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(n))) {
   emit(`models/${name.split('/').pop()}`.toLowerCase(), zip.read(name))
 }
 
@@ -240,7 +240,7 @@ let soundBytes = 0
 for (const root of ['valve/sound/', 'cstrike/sound/']) {
   for (const name of zip.list((n) => n.startsWith(root) && n.endsWith('.wav'))) {
     const relative = name.slice(root.length)
-    if (SKIP_SOUND_DIRS.test(relative)) continue
+    if (SKIP_SOUND_DIRS.test(relative) && relative !== 'ambience/pulsemachine.wav') continue
     const bytes = zip.read(name)
     soundBytes += bytes.length
     soundsSeen.add(relative)

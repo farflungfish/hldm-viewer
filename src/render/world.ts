@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import type { Replay } from '../demo/replay.ts'
+import { P_X, P_Y, P_Z, type Replay } from '../demo/replay.ts'
 import type { BuiltMap } from '../bsp/scene.ts'
 import { StudioInstance } from '../mdl/model.ts'
 import { ModelLibrary } from './players.ts'
@@ -20,8 +20,14 @@ export class WorldEntities {
     for (const brush of map.brushes.values()) brush.position.set(0, 0, 0)
 
     for (const [entity, track] of replay.world) {
-      const i = track.indexAt(time)
+      let i = track.indexAt(time)
       if (i < 0) continue
+      if (!track.data[i * track.stride]) {
+        let before = i - 1
+        while (before >= 0 && !track.data[before * track.stride]) before--
+        const previous = replay.models.get(track.data[before * track.stride]) ?? ''
+        if (/^models\/(?:player|[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(previous)) i = before
+      }
       const at = i * track.stride
       const index = track.data[at]
       const path = replay.models.get(index)
@@ -29,7 +35,8 @@ export class WorldEntities {
       const [x, y, z, yaw, sequence, effects, pitch, frame] = track.data.subarray(at + 1, at + 9)
       const next = at + track.stride
       const span = track.times[i + 1] - track.times[i]
-      const mix = track.data[next] === index && span > 0 && span < 1
+      const distance = Math.hypot(track.data[next + 1] - x, track.data[next + 2] - y, track.data[next + 3] - z)
+      const mix = track.data[next] === index && span > 0 && span < 1 && distance < Math.max(96, span * 1200)
         ? (time - track.times[i]) / span : 0
       const interpolate = (value: number, offset: number) =>
         mix ? THREE.MathUtils.lerp(value, track.data[next + offset], mix) : value
@@ -40,11 +47,14 @@ export class WorldEntities {
         continue
       }
 
-      if (!/^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade)\.mdl$/i.test(path) || (effects & 128)) continue
-      const key = `${entity}:${path}`
+      const corpse = path.toLowerCase() === 'models/player.mdl'
+      if (!corpse && !/^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade|[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(path)) continue
+      if (effects & 128) continue
+      const asset = corpse ? this.corpseSkin(replay, track.times[i], x, y, z) : path
+      const key = `${entity}:${asset}`
       const model = this.models.get(key)
       if (!model) {
-        this.load(key, path)
+        this.load(key, asset, corpse)
         continue
       }
       model.root.visible = true
@@ -56,14 +66,34 @@ export class WorldEntities {
     }
   }
 
-  private load(key: string, path: string): void {
+  private corpseSkin(replay: Replay, time: number, x: number, y: number, z: number): string {
+    let nearest = 112
+    let skin = 'gordon'
+    for (const player of replay.players) {
+      const index = player.track.indexAt(time - 0.0001)
+      if (index < 0 || time - player.track.times[index] > 2) continue
+      const at = index * player.track.stride
+      const data = player.track.data
+      const distance = Math.hypot(data[at + P_X] - x, data[at + P_Y] - y, data[at + P_Z] - z)
+      if (distance < nearest && /^[a-z0-9_-]+$/i.test(player.model)) {
+        nearest = distance
+        skin = player.model
+      }
+    }
+    return `models/player/${skin}/${skin}.mdl`
+  }
+
+  private load(key: string, path: string, corpse: boolean): void {
     if (this.pending.has(key)) return
     this.pending.add(key)
-    void this.library.load(path).then(data => {
+    void this.library.load(path).then(async data => {
+      if (!data && corpse && path !== 'models/player/gordon/gordon.mdl') {
+        data = await this.library.load('models/player/gordon/gordon.mdl')
+      }
       if (!data || this.disposed) return
       const instance = new StudioInstance(data)
       instance.root.visible = false
-      instance.root.name = path
+      instance.root.name = corpse ? 'corpse' : path
       this.models.set(key, instance)
       this.root.add(instance.root)
     })

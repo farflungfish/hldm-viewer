@@ -84,7 +84,7 @@ export function samplePlayer(player: ReplayPlayer, time: number, out: PlayerPose
   if (time - t0 > PRESENCE_TIMEOUT) return out
 
   const base = index * PLAYER_STRIDE
-  const hasNext = index + 1 < track.count
+  const hasNext = index + 1 < track.count && !isPositionJump(track, index, index + 1)
   const t1 = hasNext ? track.times[index + 1] : t0
   const span = t1 - t0
   const alpha = hasNext && span > 1e-6 ? Math.min((time - t0) / span, 1) : 0
@@ -156,6 +156,14 @@ function lerpWrapped(a: number, b: number, alpha: number, period: number): numbe
   const half = period / 2
   const delta = ((b - a + half + period) % period) - half
   return a + delta * alpha
+}
+
+function isPositionJump(track: ReplayPlayer['track'], index: number, next: number): boolean {
+  const a = index * track.stride
+  const b = next * track.stride
+  const separation = Math.hypot(track.data[b + P_X] - track.data[a + P_X],
+    track.data[b + P_Y] - track.data[a + P_Y], track.data[b + P_Z] - track.data[a + P_Z])
+  return separation > Math.max(96, (track.times[next] - track.times[index]) * 1200)
 }
 
 export function createPose(): PlayerPose {

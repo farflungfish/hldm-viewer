@@ -1,15 +1,21 @@
 import * as THREE from 'three'
 import type { Replay } from '../demo/replay.ts'
+import { lastWeaponShot, type WeaponShot } from '../demo/weapons.ts'
 import type { ReplayEffect } from '../demo/effects.ts'
+import type { BuiltMap } from '../bsp/scene.ts'
+import { StudioInstance } from '../mdl/model.ts'
 import type { Hull } from '../bsp/trace.ts'
 import { traceLine } from '../bsp/trace.ts'
 import { anglesToForward, PLAYER_VIEW_HEIGHT, quakeToVector, threeToQuake } from './coords.ts'
-import { createPose, samplePlayer } from './players.ts'
+import { createPose, ModelLibrary, samplePlayer } from './players.ts'
 import { ReplaySprites } from './sprites.ts'
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0)
 const EFFECT_WINDOW = 12
 const GAUSS_DURATION = 0.16
+const UP = new THREE.Vector3(0, 0, 1)
+const DOWN = new THREE.Vector3(0, -1, 0)
+const BLOOD_MARK_LIMIT = 64
 
 export class ReplayEffects {
   readonly root = new THREE.Group()
@@ -19,8 +25,18 @@ export class ReplayEffects {
       blending: THREE.AdditiveBlending }))
   private readonly point = new THREE.Vector3()
   private readonly pose = createPose()
+  private readonly ray = new THREE.Raycaster()
+  private readonly stainGeometry = new THREE.PlaneGeometry(1, 1)
+  private readonly stains: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>[] = []
+  private readonly gibBursts = new Map<ReplayEffect, StudioInstance[]>()
+  private readonly loadingGibs = new Set<ReplayEffect>()
+  private readonly unavailableGibs = new Set<string>()
+  private gibsInReplay: Extract<ReplayEffect, { kind: 'gibs' }>[] = []
+  private activeGibs = new Set<ReplayEffect>()
+  private stainsInReplay: Extract<ReplayEffect, { kind: 'blood' }>[] = []
+  private disposed = false
 
-  constructor(assetBaseUrl: string) {
+  constructor(assetBaseUrl: string, private readonly library: ModelLibrary) {
     this.sprites = new ReplaySprites(assetBaseUrl)
     this.beam.name = 'gauss-beam'
     this.beam.visible = false
@@ -29,15 +45,31 @@ export class ReplayEffects {
 
   prepare(replay: Replay): void {
     this.sprites.preload('sprites/laserdot.spr')
+    this.sprites.preload('sprites/spark1.spr')
+    this.gibsInReplay = replay.effects.filter((effect): effect is Extract<ReplayEffect, { kind: 'gibs' }> => effect.kind === 'gibs')
+    this.stainsInReplay = replay.effects.filter((effect): effect is Extract<ReplayEffect, { kind: 'blood' }> => effect.kind === 'blood')
+    for (const shot of replay.weaponShots) if (shot.flash) this.sprites.preload(`sprites/${shot.flash}.spr`)
     for (const effect of replay.effects) {
       if ('sprite' in effect) this.sprites.preload(replay.models.get(effect.sprite) ?? '')
       if (effect.kind === 'blood') this.sprites.preload(replay.models.get(effect.spray) ?? '')
     }
   }
 
-  update(replay: Replay, hull: Hull | null, time: number): void {
+  update(replay: Replay, hull: Hull | null, map: BuiltMap | null, time: number, shots: ReadonlyMap<number, WeaponShot[]>, firstPerson: number | null): void {
     this.beam.visible = false
     this.sprites.begin()
+    this.updateStains(replay, map, time)
+    this.updateGibs(replay, hull, time)
+    for (const player of replay.players) {
+      if (player.slot === firstPerson) continue
+      const shot = lastWeaponShot(shots.get(player.slot) ?? [], time)
+      if (!shot?.flash || time - shot.time >= 0.09) continue
+      const pose = samplePlayer(player, shot.time, this.pose)
+      if (!pose.present) continue
+      this.point.copy(pose.position).addScaledVector(anglesToForward(pose.pitch, pose.yaw), 27)
+      this.point.y += 17
+      this.sprites.draw(`sprites/${shot.flash}.spr`, this.point, 0, 0.45, 1 - (time - shot.time) / 0.09)
+    }
     for (const track of replay.world.values()) {
       const index = track.indexAt(time)
       const at = index * track.stride
@@ -68,6 +100,14 @@ export class ReplayEffects {
         if (age < GAUSS_DURATION) this.drawGauss(replay, hull, effect, age)
         continue
       }
+      if (effect.kind === 'sparks') {
+        if (age < 0.20) {
+          quakeToVector(...effect.origin, this.point)
+          this.sprites.draw('sprites/spark1.spr', this.point, Math.floor(age * 12), 0.5, 1 - age / 0.2)
+        }
+        continue
+      }
+      if (effect.kind === 'gibs') continue
       const path = replay.models.get(effect.sprite)
       if (!path) continue
       if (effect.kind === 'trail') {
@@ -93,6 +133,112 @@ export class ReplayEffects {
       if (effect.kind === 'smoke') this.point.y += age * 30
       this.sprites.draw(path, this.point, Math.floor(age * (effect.rate || 12)),
         effect.scale, Math.min(1, (1 - age / duration) * 2))
+    }
+  }
+
+  private updateStains(replay: Replay, map: BuiltMap | null, time: number): void {
+    for (const stain of this.stains) stain.visible = false
+    if (!map) return
+    const effects = this.stainsInReplay
+    let last = effects.length - 1
+    while (last >= 0 && effects[last].time > time) last--
+    let drawn = 0
+    for (let i = Math.max(0, last - BLOOD_MARK_LIMIT + 1); i <= last; i++) {
+      const effect = effects[i]
+      const texture = this.sprites.frame(replay.models.get(effect.sprite) ?? '', 3)
+      if (!texture) continue
+      let stain = this.stains[drawn]
+      if (!stain) {
+        stain = new THREE.Mesh(this.stainGeometry, new THREE.MeshBasicMaterial({
+          transparent: true, depthWrite: false, polygonOffset: true,
+          polygonOffsetFactor: -2, polygonOffsetUnits: -2, color: 0xb0332b, opacity: 0.74
+        }))
+        stain.name = 'blood-stain'
+        this.stains.push(stain)
+        this.root.add(stain)
+      }
+      drawn++
+      if (stain.userData.effect !== effect) {
+        quakeToVector(...effect.origin, this.point)
+        this.point.y += 4
+        this.ray.set(this.point, DOWN)
+        this.ray.far = 180
+        const floor = this.ray.intersectObject(map.root, true)[0]
+        stain.userData.effect = effect
+        stain.userData.onSurface = Boolean(floor?.face)
+        if (floor?.face) {
+          const normal = floor.face.normal.clone().transformDirection(floor.object.matrixWorld)
+          if (normal.y < 0) normal.negate()
+          stain.position.copy(floor.point).addScaledVector(normal, 0.5)
+          stain.quaternion.setFromUnitVectors(UP, normal)
+          stain.scale.set(effect.scale * 1.8, effect.scale * 1.55, 1)
+        }
+      }
+      if (stain.material.map !== texture.texture) {
+        stain.material.map = texture.texture
+        stain.material.needsUpdate = true
+      }
+      stain.visible = stain.userData.onSurface
+    }
+  }
+
+  private updateGibs(replay: Replay, hull: Hull | null, time: number): void {
+    const effects = this.gibsInReplay
+    let last = effects.length - 1
+    while (last >= 0 && effects[last].time > time) last--
+    this.activeGibs = new Set(effects.slice(Math.max(0, last - 7), last + 1))
+    for (const [effect, items] of this.gibBursts) {
+      if (this.activeGibs.has(effect)) continue
+      for (const item of items) {
+        this.root.remove(item.root)
+        item.dispose()
+      }
+      this.gibBursts.delete(effect)
+    }
+    for (let i = Math.max(0, last - 7); i <= last; i++) {
+      const effect = effects[i]
+      const items = this.gibBursts.get(effect)
+      if (items) this.moveGibs(effect, items, hull, time)
+      else this.loadGibs(effect, replay)
+    }
+  }
+
+  private loadGibs(effect: Extract<ReplayEffect, { kind: 'gibs' }>, replay: Replay): void {
+    const path = replay.models.get(effect.model)
+    if (!path || !/^models\/(?:[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(path) || this.loadingGibs.has(effect) || this.unavailableGibs.has(path)) return
+    this.loadingGibs.add(effect)
+    void this.library.load(path).then(data => {
+      this.loadingGibs.delete(effect)
+      if (!data) this.unavailableGibs.add(path)
+      if (!data || this.disposed || !this.activeGibs.has(effect)) return
+      const items = Array.from({ length: effect.count }, () => new StudioInstance(data))
+      for (const item of items) {
+        item.root.name = 'gib'
+        item.root.visible = false
+        this.root.add(item.root)
+      }
+      this.gibBursts.set(effect, items)
+    })
+  }
+
+  private moveGibs(effect: Extract<ReplayEffect, { kind: 'gibs' }>, items: StudioInstance[], hull: Hull | null, time: number): void {
+    const gravity = 800
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]
+      const angle = i * 2.39996
+      const speed = Math.max(70, effect.speed) * (0.65 + (i % 4) / 8)
+      const duration = Math.min(time - effect.time, 1.5)
+      const start = quakeToVector(...effect.origin)
+      const end = start.clone().add(new THREE.Vector3(
+        Math.cos(angle) * speed * duration,
+        speed * duration - gravity * duration * duration / 2,
+        Math.sin(angle) * speed * duration
+      ))
+      const hit = hull ? traceLine(hull, threeToQuake(start.x, start.y, start.z),
+        threeToQuake(end.x, end.y, end.z)).fraction : 1
+      item.root.visible = true
+      item.root.position.copy(start).lerp(end, hit)
+      item.root.rotation.set(-Math.PI / 2, i * 1.3 + duration * 4, 0)
     }
   }
 
@@ -140,7 +286,11 @@ export class ReplayEffects {
   }
 
   dispose(): void {
+    this.disposed = true
     this.sprites.dispose()
+    this.stainGeometry.dispose()
+    for (const stain of this.stains) stain.material.dispose()
+    for (const items of this.gibBursts.values()) for (const item of items) item.dispose()
     this.beam.geometry.dispose()
     this.beam.material.dispose()
   }

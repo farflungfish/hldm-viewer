@@ -13,6 +13,7 @@ import {
   type UserMessageDef
 } from './messages.ts'
 import { decodeTempEffect, type ReplayEffect } from './effects.ts'
+import { weaponShot, type GaussCharge, type WeaponShot } from './weapons.ts'
 import { soundForEvent } from './events.ts'
 import { SampleTrack } from './track.ts'
 import { FrameType, type ChatLine, type KillEvent, type RoundMarker } from './types.ts'
@@ -77,6 +78,8 @@ export interface Replay {
   models: Map<number, string>
   world: Map<number, SampleTrack>
   effects: ReplayEffect[]
+  weaponShots: WeaponShot[]
+  charges: GaussCharge[]
   kills: KillEvent[]
   chat: ChatLine[]
   rounds: RoundMarker[]
@@ -180,6 +183,9 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
   const eventNames = new Map<number, string>()
   const sounds: SoundEvent[] = []
   const effects: ReplayEffect[] = []
+  const weaponShots: WeaponShot[] = []
+  const charges: GaussCharge[] = []
+  const currentCharges = new Map<number, GaussCharge>()
   const live = new Map<number, LiveEntity>()
   /** Entity numbers of the current packet, ascending — see `applyUpdates`. */
   const packetOrder: number[] = []
@@ -392,10 +398,37 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     onEvent: (cue: EventCue) => {
       const script = eventNames.get(cue.index)
       const shooter = cue.entity || packetOrder[cue.packetIndex] || 0
+      const time = frameTime + cue.delay
+      if (header.gameDir === 'valve' && script === 'events/gaussspin.sc' && shooter > 0) {
+        let charge = currentCharges.get(shooter)
+        if (!charge || time > charge.end || !cue.primary) {
+          if (charge) charge.end = Math.min(charge.end, time)
+          charge = { entity: shooter, start: time, end: time + 0.85, pitches: [] }
+          currentCharges.set(shooter, charge)
+          charges.push(charge)
+        }
+        charge.end = time + 0.85
+        const point = { time, pitch: Math.max(0.5, Math.min(cue.intParam / 100, 2.55)) }
+        if (charge.pitches.at(-1)?.time === time) charge.pitches[charge.pitches.length - 1] = point
+        else charge.pitches.push(point)
+        return
+      }
       if (header.gameDir === 'valve' && script === 'events/gauss.sc') {
+        const charge = currentCharges.get(shooter)
+        if (charge) {
+          charge.end = Math.min(charge.end, time)
+          currentCharges.delete(shooter)
+        }
         if (cue.stop) return
         effects.push({ kind: 'gauss', entity: shooter, origin: cue.origin, angles: cue.angles,
           primary: cue.primary, time: frameTime + cue.delay })
+      }
+      if (header.gameDir === 'valve' && script) {
+        const shot = weaponShot(script, shooter, time)
+        const previous = weaponShots.at(-1)
+        if (shot && !(previous?.time === time && previous.entity === shooter && previous.weapon === shot.weapon)) {
+          weaponShots.push(shot)
+        }
       }
       // Seeded from the cue so the same demo always sounds the same.
       const path = script ? soundForEvent(script, frameTime * 1000 + cue.packetIndex, header.gameDir.toLowerCase()) : null
@@ -494,6 +527,8 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     models,
     world,
     effects: effects.sort((a, b) => a.time - b.time),
+    weaponShots: weaponShots.sort((a, b) => a.time - b.time),
+    charges,
     kills,
     chat,
     rounds,

@@ -29,6 +29,27 @@ export const WIDGET_CSS = /* css */ `
   contain: layout paint;
 }
 
+:host(:fullscreen), :host([data-replay-fullscreen]) {
+  width: 100%;
+  height: 100%;
+}
+
+:host([data-replay-fullscreen]) {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+}
+
+.icon-button.fullscreen {
+  width: auto;
+  padding: 0 9px;
+  background: var(--csv-panel);
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 20;
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 
 canvas {

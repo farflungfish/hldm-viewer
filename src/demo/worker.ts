@@ -35,6 +35,8 @@ export type WorkerResponse =
       models: [number, string][]
       world: [number, SerialTrack][]
       effects: Replay['effects']
+      weaponShots: Replay['weaponShots']
+      charges: Replay['charges']
       kills: KillEvent[]
       chat: ChatLine[]
       rounds: RoundMarker[]
@@ -84,6 +86,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         models: [...replay.models],
         world,
         effects: replay.effects,
+        weaponShots: replay.weaponShots,
+        charges: replay.charges,
         kills: replay.kills,
         chat: replay.chat,
         rounds: replay.rounds,

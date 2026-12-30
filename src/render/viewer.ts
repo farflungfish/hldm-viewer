@@ -9,6 +9,8 @@ import type { Replay, ReplayPlayer } from '../demo/replay.ts'
 import { CameraRig, type CameraMode } from './cameraRig.ts'
 import { createPose, ModelLibrary, PlayerActor, samplePlayer, type PlayerPose } from './players.ts'
 import { StudioInstance } from '../mdl/model.ts'
+import { activeCharge, lastWeaponShot, type WeaponShot } from '../demo/weapons.ts'
+import { ReplaySprites } from './sprites.ts'
 import { ReplayEffects } from './effects.ts'
 import { WorldEntities } from './world.ts'
 import { ReplayAudio } from './audio.ts'
@@ -42,6 +44,8 @@ export class Viewer {
   private viewWeapon: StudioInstance | undefined
   private viewWeaponPath = ''
   private weaponShots: Replay["sounds"] = []
+  private readonly shotsByPlayer = new Map<number, WeaponShot[]>()
+  private readonly viewSprites: ReplaySprites
   private disposed = false
   private readonly actors = new Map<number, PlayerActor>()
   private readonly pose: PlayerPose = createPose()
@@ -59,6 +63,7 @@ export class Viewer {
 
   /** Replay time at which the followed player went missing, if they have. */
   private followAbsentSince: number | null = null
+  private lastFollowPosition: THREE.Vector3 | null = null
   /** Round-robin position for per-player relighting. */
   private relightCursor = 0
   private readonly lightScratch = new THREE.Color()
@@ -90,9 +95,10 @@ export class Viewer {
 
     this.library = new ModelLibrary(options.assetBaseUrl)
     this.world = new WorldEntities(this.library)
-    this.effects = new ReplayEffects(options.assetBaseUrl)
+    this.effects = new ReplayEffects(options.assetBaseUrl, this.library)
     this.scene.add(this.world.root, this.effects.root)
-    this.viewScene.add(new THREE.AmbientLight(0xffffff, 1.4))
+    this.viewSprites = new ReplaySprites(options.assetBaseUrl)
+    this.viewScene.add(new THREE.AmbientLight(0xffffff, 1.4), this.viewSprites.root)
     this.audio = new ReplayAudio({ baseUrl: options.assetBaseUrl, volume: options.volume })
     this.rig = new CameraRig(this.aspect)
     this.resize()
@@ -178,6 +184,13 @@ export class Viewer {
 
     this.replay = replay
     this.effects.prepare(replay)
+    this.shotsByPlayer.clear()
+    for (const shot of replay.weaponShots) {
+      let shots = this.shotsByPlayer.get(shot.entity)
+      if (!shots) this.shotsByPlayer.set(shot.entity, shots = [])
+      shots.push(shot)
+      if (shot.flash) this.viewSprites.preload(`sprites/${shot.flash}.spr`)
+    }
     this.weaponShots = replay.sounds.filter(cue => /^weapons\/(rocketfire1|pl_gun3|hks[12]|[sd]barrel1|357_shot[12]|xbow_fire1|gauss2)\.wav$/.test(cue.path))
     for (const path of replay.models.values()) {
       if (replay.gameDir === "valve" && /^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade)\.mdl$/i.test(path)) {
@@ -190,7 +203,7 @@ export class Viewer {
       this.scene.add(actor.root)
     }
     this.followSlot ??= replay.players[0]?.slot ?? null
-    this.audio.setReplay(replay.sounds, 0)
+    this.audio.setReplay(replay.sounds, 0, replay.charges.length > 0)
   }
 
   /** Points the camera at a player, cutting rather than sweeping to them. */
@@ -319,10 +332,13 @@ export class Viewer {
     const followed = this.followSlot !== null ? this.actors.get(this.followSlot) : undefined
     if (followed) followed.root.visible = followed.root.visible && this.rig.mode !== 'eye'
 
+    if (followTarget && (this.lastFollowPosition?.distanceToSquared(followTarget.position) ?? 0) > 128 ** 2) this.rig.reframe()
+    this.lastFollowPosition = followTarget?.position ?? null
     this.rig.update(followTarget)
     // Keep the backdrop centred on the camera so it never moves relative to it.
     if (this.sky) this.sky.mesh.position.copy(this.rig.camera.position)
-    if (this.replay) this.effects.update(this.replay, this.hull, time)
+    if (this.replay) this.effects.update(this.replay, this.hull, this.map, time, this.shotsByPlayer,
+      this.rig.mode === 'eye' ? this.followSlot : null)
     this.renderer.render(this.scene, this.rig.camera)
     this.renderViewWeapon(time, this.rig.mode === 'eye' ? followed : undefined)
 
@@ -331,8 +347,8 @@ export class Viewer {
     // placed at wherever that player is standing this frame.
     this.audio.update(time, this.rig.camera, (entity) => {
       const actor = this.actors.get(entity)
-      return actor && actor.root.visible ? actor.root.position : null
-    })
+      return actor && (actor.root.visible || actor === followed) ? actor.root.position : null
+    }, this.replay?.charges)
   }
 
   private renderViewWeapon(time: number, actor: PlayerActor | undefined): void {
@@ -359,21 +375,45 @@ export class Viewer {
 
     if (!this.viewWeapon) return
     const sequences = this.viewWeapon.sequenceInfo
-    const fireIndex = sequences.findIndex(sequence => /^(fire|shoot)$/.test(sequence.label))
-    const fire = sequences[fireIndex]
-    let shot
-    for (let i = this.weaponShots.length - 1; i >= 0; i--) {
-      const cue = this.weaponShots[i]
-      if (cue.time <= time && cue.entity === actor?.player.slot) {
-        shot = cue
-        break
+    const slot = actor!.player.slot
+    const shot = lastWeaponShot(this.shotsByPlayer.get(slot) ?? [], time)
+    const weapon = path.slice('models/v_'.length, -4).toLowerCase().replace(/^glock$/, '9mmhandgun')
+    const charge = weapon === 'gauss' && replay ? activeCharge(replay.charges, slot, time) : undefined
+    const idle = sequences[0]
+    let sequenceIndex = 0
+    let frame = idle ? time * idle.fps % Math.max(idle.frameCount - 1, 1) : 0
+    this.viewSprites.begin()
+    if (charge) {
+      const age = time - charge.start
+      const spinUp = sequences.findIndex(sequence => sequence.label === 'spinup')
+      const spin = sequences.findIndex(sequence => sequence.label === 'spin')
+      const startup = sequences[spinUp]
+      const startDuration = startup ? Math.max(startup.frameCount - 1, 1) / Math.max(startup.fps, 1) : 0
+      if (startup && age < startDuration) {
+        sequenceIndex = spinUp
+        frame = age * startup.fps
+      } else if (spin >= 0) {
+        sequenceIndex = spin
+        frame = (age - startDuration) * sequences[spin].fps % Math.max(sequences[spin].frameCount - 1, 1)
+      }
+    } else {
+      const recordedShot = shot?.weapon === weapon ? shot : undefined
+      const labels = recordedShot?.sequences ?? ['fire', 'shoot']
+      const fireIndex = labels.map(label => sequences.findIndex(sequence => sequence.label === label))
+        .find(index => index >= 0) ?? -1
+      const fire = sequences[fireIndex]
+      const firedAt = recordedShot?.time ?? (replay?.gameDir === 'valve' ? Infinity
+        : this.weaponShots.filter(cue => cue.entity === slot && cue.time <= time).at(-1)?.time ?? Infinity)
+      const age = time - firedAt
+      if (fire && age >= 0 && age * fire.fps < fire.frameCount - 1) {
+        sequenceIndex = fireIndex
+        frame = age * fire.fps
+      }
+      if (recordedShot?.flash && age >= 0 && age < 0.09) {
+        this.viewSprites.draw(`sprites/${recordedShot.flash}.spr`, new THREE.Vector3(5, -2, -27), 0, 0.23, 1 - age / 0.09)
       }
     }
-    const fireFrame = fire && shot ? (time - shot.time) * fire.fps : Infinity
-    const firing = fire && fireFrame < fire.frameCount - 1
-    const idle = sequences[0]
-    this.viewWeapon.applyPose(firing ? fireIndex : 0,
-      firing ? fireFrame : idle ? time * idle.fps % Math.max(idle.frameCount - 1, 1) : 0, 0, 0)
+    this.viewWeapon.applyPose(sequenceIndex, frame, 0, 0)
     this.renderer.autoClear = false
     this.renderer.clearDepth()
     this.renderer.render(this.viewScene, this.viewCamera)
@@ -401,6 +441,7 @@ export class Viewer {
     this.world.dispose()
     this.effects.dispose()
     this.viewWeapon?.dispose()
+    this.viewSprites.dispose()
     this.map?.dispose()
     this.sky?.dispose()
     for (const actor of this.actors.values()) actor.dispose()
