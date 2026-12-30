@@ -261,10 +261,11 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
           continue
         }
         let track = world.get(update.entityIndex)
-        if (!track) world.set(update.entityIndex, track = new SampleTrack(11))
+        if (!track) world.set(update.entityIndex, track = new SampleTrack(14))
         track.push(frameTime, [model, num(v['origin[0]']), num(v['origin[1]']), num(v['origin[2]']),
           num(v['angles[1]']), num(v.sequence), num(v.effects), num(v['angles[0]']),
-          num(v.frame), num(v.renderamt, 255), num(v.scale) || 1])
+          num(v.frame), num(v.renderamt, 255), num(v.scale) || 1, num(v.body), num(v.skin),
+          num(v.movetype) === 12 ? num(v.aiment) : 0])
       }
     }
 
@@ -560,9 +561,9 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     const model = num(v.modelindex)
     if (entity <= state.maxPlayers || world.has(entity) || v.solid !== 1 || v.movetype !== 6 ||
         num(v.effects) & 128 || !/^models\/w_[a-z0-9_]+\.mdl$/i.test(models.get(model) ?? '')) continue
-    const track = new SampleTrack(11, 1)
+    const track = new SampleTrack(14, 1)
     track.push(0, [model, num(v['origin[0]']), num(v['origin[1]']), num(v['origin[2]']),
-      num(v['angles[1]']), num(v.sequence), num(v.effects), num(v['angles[0]']), num(v.frame), 255, 1])
+      num(v['angles[1]']), num(v.sequence), num(v.effects), num(v['angles[0]']), num(v.frame), 255, 1, num(v.body), num(v.skin), 0])
     world.set(entity, track)
   }
 
