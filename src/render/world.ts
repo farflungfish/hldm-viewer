@@ -48,7 +48,7 @@ export class WorldEntities {
       }
 
       const corpse = path.toLowerCase() === 'models/player.mdl'
-      if (!corpse && !/^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade|[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(path)) continue
+      if (!corpse && !/^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade|hornet|crossbow_bolt|v_tripmine|[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(path)) continue
       if (effects & 128) continue
       const asset = corpse ? this.corpseSkin(replay, track.times[i], x, y, z) : path
       const key = `${entity}:${asset}`

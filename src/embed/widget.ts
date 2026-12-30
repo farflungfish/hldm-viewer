@@ -187,6 +187,8 @@ export class CsViewer {
     this.replay = {
       gameDir: parsed.gameDir,
       mapName: parsed.mapName,
+      skyName: parsed.skyName,
+      decals: new Map(parsed.decals),
       hostName: parsed.hostName,
       duration: parsed.duration,
       players: parsed.players.map((player) => ({
@@ -206,7 +208,7 @@ export class CsViewer {
     }
 
     this.setProgress(0.75, `Loading ${this.replay.mapName}`)
-    await this.viewer.loadMap(this.replay.mapName)
+    await this.viewer.loadMap(this.replay.mapName, this.replay.skyName)
 
     this.setProgress(0.95, 'Preparing players')
     if (this.options.follow !== undefined) this.viewer.followSlot = this.options.follow

@@ -18,7 +18,7 @@ const MASKED_PREFIX = '{'
  * by the level data and a 256-entry RGB palette. A zero first offset means the
  * BSP only references the texture and the pixels live in a WAD.
  */
-export function readMipTexture(bytes: Uint8Array, offset: number): MipTexture {
+export function readMipTexture(bytes: Uint8Array, offset: number, decal = false): MipTexture {
   const r = new ByteReader(bytes, offset)
   const name = r.strFixed(16)
   const width = r.u32()
@@ -34,6 +34,8 @@ export function readMipTexture(bytes: Uint8Array, offset: number): MipTexture {
   const mipDataSize = (width * height * 85) >> 6 // w*h * (1 + 1/4 + 1/16 + 1/64)
   const paletteAt = offset + mipOffsets[0] + mipDataSize + 2
 
+  const tint = bytes.subarray(paletteAt + 255 * 3, paletteAt + 256 * 3)
+  const blendDecal = decal && !(tint[0] === 0 && tint[1] === 0 && tint[2] === 255)
   const masked = name.startsWith(MASKED_PREFIX)
   const pixels = new Uint8Array(width * height * 4)
 
@@ -41,6 +43,11 @@ export function readMipTexture(bytes: Uint8Array, offset: number): MipTexture {
     const index = bytes[indicesAt + i]
     const p = paletteAt + index * 3
     const o = i * 4
+    if (blendDecal) {
+      pixels.set(tint, o)
+      pixels[o + 3] = index
+      continue
+    }
     if (masked && index === 255) {
       // Fully transparent, and the colour must be zeroed too so that filtering
       // does not bleed the palette's blue fringe into the visible edge.
@@ -83,8 +90,8 @@ export class Wad {
     }
   }
 
-  get(name: string): MipTexture | null {
+  get(name: string, decal = false): MipTexture | null {
     const offset = this.directory.get(name.toLowerCase())
-    return offset === undefined ? null : readMipTexture(this.bytes, offset)
+    return offset === undefined ? null : readMipTexture(this.bytes, offset, decal)
   }
 }

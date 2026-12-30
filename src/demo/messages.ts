@@ -70,6 +70,7 @@ export type SVC = (typeof SVC)[keyof typeof SVC]
 /** Resource kinds in `svc_resourcelist`. */
 export const RESOURCE_SOUND = 0
 export const RESOURCE_MODEL = 2
+export const RESOURCE_DECAL = 3
 export const RESOURCE_EVENT = 5
 
 /** `SND_*` bits in the `svc_sound` flag word. */
@@ -93,6 +94,7 @@ export interface SoundCue {
   origin: [number, number, number] | null
   /** 0..1. */
   volume: number
+  attenuation: number
   /** 100 is unshifted. */
   pitch: number
 }
@@ -118,6 +120,7 @@ export interface EventCue {
   primary: boolean
   stop: boolean
   intParam: number
+  intParam2: number
   /** Seconds the client should wait before playing it. */
   delay: number
 }
@@ -144,6 +147,7 @@ export interface EntityUpdate {
 export interface MessageSink {
   onServerInfo?(info: { maxPlayers: number; mapFileName: string; hostName: string }): void
   onTime?(time: number): void
+  onSkyName?(name: string): void
   onResource?(type: number, index: number, name: string): void
   onUserInfo?(slot: number, rawInfo: string): void
   onBaseline?(updates: EntityUpdate[]): void
@@ -393,7 +397,10 @@ function readServerMessage(r: ByteReader, type: number, state: ParserState, sink
 
     case SVC.NEWMOVEVARS:
       r.skip(4 * 16 + 1 + 4 * 8)
-      r.str() // sky name
+      {
+        const skyName = r.str()
+        sink.onSkyName?.(skyName)
+      }
       return
 
     case SVC.RESOURCEREQUEST:
@@ -495,7 +502,7 @@ function readSound(r: ByteReader, sink: MessageSink): void {
   const bs = new BitReader(r.bytes, r.offset)
   const flags = bs.read(9)
   const volume = flags & SND_VOLUME ? bs.read(8) / 255 : 1
-  if (flags & SND_ATTENUATION) bs.skip(8)
+  const attenuation = flags & SND_ATTENUATION ? bs.read(8) / 64 : 0.8
   bs.skip(3) // channel
   const entity = bs.read(11)
   const index = bs.read(flags & SND_LARGE_INDEX ? 16 : 8)
@@ -510,7 +517,7 @@ function readSound(r: ByteReader, sink: MessageSink): void {
 
   // `SND_STOP` silences a channel rather than starting anything.
   if (!(flags & SND_STOP)) {
-    sink.onSound?.({ index, sentence: (flags & SND_SENTENCE) !== 0, entity, origin, volume, pitch })
+    sink.onSound?.({ index, sentence: (flags & SND_SENTENCE) !== 0, entity, origin, volume, attenuation, pitch })
   }
 }
 
@@ -519,12 +526,12 @@ function readStaticSound(r: ByteReader, sink: MessageSink): void {
   const origin: [number, number, number] = [r.i16() / 8, r.i16() / 8, r.i16() / 8]
   const index = r.u16()
   const volume = r.u8() / 255
-  r.skip(1) // attenuation
+  const attenuation = r.u8() / 64
   const entity = r.u16()
   const pitch = r.u8()
   const flags = r.u8()
   if (flags & (SND_STOP | SND_CHANGE_VOLUME | SND_CHANGE_PITCH)) return
-  sink.onSound?.({ index, sentence: (flags & SND_SENTENCE) !== 0, entity, origin, volume, pitch })
+  sink.onSound?.({ index, sentence: (flags & SND_SENTENCE) !== 0, entity, origin, volume, attenuation, pitch })
 }
 
 function readEvents(r: ByteReader, state: ParserState, sink: MessageSink): void {
@@ -566,7 +573,7 @@ function sendEvent(index: number, packetIndex: number, args: DeltaValues | null,
   }
   sink.onEvent({
     index, entity: at('entindex'), packetIndex, origin: vector('origin'), angles: vector('angles'),
-    primary: Boolean(at('bparam1')), stop: Boolean(at('bparam2')), intParam: at('iparam1'), delay
+    primary: Boolean(at('bparam1')), stop: Boolean(at('bparam2')), intParam: at('iparam1'), intParam2: at('iparam2'), delay
   })
 }
 

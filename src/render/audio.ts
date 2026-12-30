@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import type { GaussCharge } from '../demo/weapons.ts'
 import type { SoundEvent } from '../demo/replay.ts'
+import type { ReplayEffect } from '../demo/effects.ts'
 import { quakeToVector } from './coords.ts'
 
 /**
@@ -38,6 +39,7 @@ const MAX_VOICES_PER_WINDOW = 12
 /** Time jump beyond which we assume a seek and drop everything in between. */
 const SEEK_THRESHOLD = 1.0
 const GAUSS_SAMPLE = 'ambience/pulsemachine.wav'
+const EGON_SAMPLE = 'weapons/egon_run3.wav'
 
 export interface AudioOptions {
   baseUrl: string
@@ -51,9 +53,10 @@ export class ReplayAudio {
   /** Decoded samples, and `null` for ones the server named but we cannot serve. */
   private readonly buffers = new Map<string, AudioBuffer | null>()
   private readonly pending = new Set<string>()
-  private readonly chargeVoices = new Map<number, { source: AudioBufferSourceNode; panner: PannerNode }>()
+  private readonly loopVoices = new Map<string, { source: AudioBufferSourceNode; panner: PannerNode }>()
 
   private cues: SoundEvent[] = []
+  private egon: Extract<ReplayEffect, { kind: 'egon' }>[] = []
   /** Index of the next cue to consider; playback is a walk over `cues`. */
   private cursor = 0
   private preloadCursor = 0
@@ -94,7 +97,9 @@ export class ReplayAudio {
     if (this.context.state === 'running') void this.context.suspend()
   }
 
-  setReplay(sounds: SoundEvent[], time: number, hasCharges = false): void {
+  setReplay(sounds: SoundEvent[], time: number, hasCharges: boolean, effects: ReplayEffect[]): void {
+    this.egon = effects.filter((effect): effect is Extract<ReplayEffect, { kind: 'egon' }> => effect.kind === 'egon')
+    if (this.egon.length && !this.buffers.has(EGON_SAMPLE)) void this.load(EGON_SAMPLE)
     if (hasCharges && !this.buffers.has(GAUSS_SAMPLE)) void this.load(GAUSS_SAMPLE)
     this.cues = sounds
     this.seek(time)
@@ -102,7 +107,7 @@ export class ReplayAudio {
 
   /** Re-points the cursor after a jump, without playing the skipped cues. */
   seek(time: number): void {
-    this.stopCharges()
+    this.stopLoops()
     this.lastTime = time
     this.lastPlayed.clear()
     let low = 0
@@ -139,7 +144,7 @@ export class ReplayAudio {
 
     this.preload(time)
     this.updateListener(camera)
-    this.updateCharges(charges, time, positionOf)
+    this.updateLoops(charges, time, positionOf)
 
     while (this.cursor < this.cues.length && this.cues[this.cursor].time <= time) {
       const cue = this.cues[this.cursor++]
@@ -169,44 +174,55 @@ export class ReplayAudio {
     this.lastTime = time
   }
 
-  private updateCharges(charges: readonly GaussCharge[], time: number, positionOf: (slot: number) => THREE.Vector3 | null): void {
-    const active = new Set<number>()
-    const buffer = this.buffers.get(GAUSS_SAMPLE)
-    if (buffer) for (const charge of charges) {
+  private updateLoops(charges: readonly GaussCharge[], time: number, positionOf: (slot: number) => THREE.Vector3 | null): void {
+    const active = new Set<string>()
+    for (const charge of charges) {
       if (time < charge.start || time >= charge.end) continue
-      const where = positionOf(charge.entity)
-      if (!where) continue
-      active.add(charge.entity)
-      let voice = this.chargeVoices.get(charge.entity)
-      if (!voice) {
-        const source = this.context.createBufferSource()
-        source.buffer = buffer
-        source.loop = true
-        const panner = this.context.createPanner()
-        panner.refDistance = REFERENCE_DISTANCE
-        source.connect(panner).connect(this.master)
-        source.onended = () => panner.disconnect()
-        source.start()
-        this.chargeVoices.set(charge.entity, voice = { source, panner })
-      }
-      this.setPannerPosition(voice.panner, where)
       let pitch = 1
       for (const sample of charge.pitches) {
         if (sample.time > time) break
         pitch = sample.pitch
       }
-      voice.source.playbackRate.value = pitch
+      this.playLoop(GAUSS_SAMPLE, charge.entity, pitch, active, positionOf)
     }
-    for (const [slot, { source }] of this.chargeVoices) {
-      if (active.has(slot)) continue
+    for (const beam of this.egon) {
+      if (time < beam.loopFrom || time >= beam.end) continue
+      this.playLoop(EGON_SAMPLE, beam.entity, beam.wide ? 1.25 : 1, active, positionOf)
+    }
+    for (const [key, { source }] of this.loopVoices) {
+      if (active.has(key)) continue
       source.stop()
-      this.chargeVoices.delete(slot)
+      this.loopVoices.delete(key)
     }
   }
 
-  private stopCharges(): void {
-    for (const { source } of this.chargeVoices.values()) source.stop()
-    this.chargeVoices.clear()
+  private playLoop(path: string, slot: number, pitch: number, active: Set<string>,
+    positionOf: (slot: number) => THREE.Vector3 | null): void {
+    const buffer = this.buffers.get(path)
+    if (!buffer) return
+    const where = positionOf(slot)
+    if (!where) return
+    const key = path + ':' + slot
+    active.add(key)
+    let voice = this.loopVoices.get(key)
+    if (!voice) {
+      const source = this.context.createBufferSource()
+      source.buffer = buffer
+      source.loop = true
+      const panner = this.context.createPanner()
+      panner.refDistance = REFERENCE_DISTANCE
+      source.connect(panner).connect(this.master)
+      source.onended = () => panner.disconnect()
+      source.start()
+      this.loopVoices.set(key, voice = { source, panner })
+    }
+    this.setPannerPosition(voice.panner, where)
+    voice.source.playbackRate.value = pitch
+  }
+
+  private stopLoops(): void {
+    for (const { source } of this.loopVoices.values()) source.stop()
+    this.loopVoices.clear()
   }
 
   private preload(time: number): void {
@@ -261,10 +277,11 @@ export class ReplayAudio {
     const gain = this.context.createGain()
     gain.gain.value = cue.volume
 
-    if (where) {
+    if (where && cue.attenuation !== 0) {
       const panner = this.context.createPanner()
       panner.panningModel = 'equalpower'
       panner.distanceModel = 'inverse'
+      panner.rolloffFactor = (cue.attenuation ?? 0.8) / 0.8
       panner.refDistance = REFERENCE_DISTANCE
       panner.maxDistance = MAX_DISTANCE
       this.setPannerPosition(panner, where)
@@ -304,7 +321,7 @@ export class ReplayAudio {
   }
 
   dispose(): void {
-    this.stopCharges()
+    this.stopLoops()
     void this.context.close()
   }
 }

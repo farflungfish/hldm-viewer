@@ -82,6 +82,8 @@ export class ReplaySprites {
 
   preload(path: string): void {
     if (!/^sprites\/[a-z0-9_/-]+\.spr$/i.test(path) || this.loading.has(path)) return
+    path = path.toLowerCase()
+    if (this.loading.has(path)) return
     this.loading.add(path)
     void fetch(`${this.baseUrl}/${path}`).then(async response => {
       if (response.ok && !this.disposed) {
@@ -89,6 +91,10 @@ export class ReplaySprites {
         if (!this.disposed) this.sheets.set(path, decodeSprite(new Uint8Array(bytes)))
       }
     }).catch(error => console.warn(`Could not load sprite ${path}:`, error.message))
+  }
+
+  frameCount(path: string): number {
+    return this.sheets.get(path.toLowerCase())?.frames.length ?? 0
   }
 
   frame(path: string, index: number): SpriteFrame | undefined {
@@ -102,8 +108,8 @@ export class ReplaySprites {
   }
 
   draw(path: string, position: THREE.Vector3, frame: number, scale: number, opacity: number, color = 0xffffff): void {
-    const sheet = this.sheets.get(path)
-    if (!sheet) return
+    const sheet = this.sheets.get(path.toLowerCase())
+    if (!sheet || opacity <= 0 || scale <= 0) return
     const texture = sheet.frames[Math.min(frame, sheet.frames.length - 1)]
     let sprite = this.pool[this.used]
     if (!sprite) {

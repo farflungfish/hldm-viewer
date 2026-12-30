@@ -72,6 +72,9 @@ const SILENT = new Set(['createsmoke'])
 export function soundForEvent(script: string, seed: number, gameDir = 'cstrike'): string | null {
   const name = script.replace(/^events\//, '').replace(/\.sc$/, '')
   if (SILENT.has(name)) return null
+  if (gameDir === 'valve' && name === 'firehornet') {
+    return 'agrunt/ag_fire' + (1 + Math.abs(Math.trunc(seed)) % 3) + '.wav'
+  }
   const takes = (gameDir === 'valve' ? HALF_LIFE_SOUNDS : FIRE_SOUNDS)[name]
   if (!takes) return null
   return `weapons/${takes[takes.length === 1 ? 0 : Math.abs(Math.trunc(seed)) % takes.length]}`
