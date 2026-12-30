@@ -54,7 +54,7 @@ export class ReplayEffects {
     this.root.add(this.sprites.root, this.beam, this.decals.root)
   }
 
-  prepare(replay: Replay): void {
+  prepare(replay: Replay, liveUpdate = false): void {
     this.sprites.preload('sprites/laserdot.spr')
     this.sprites.preload('sprites/spark1.spr')
     this.sprites.preload('sprites/flare6.spr')
@@ -62,7 +62,7 @@ export class ReplayEffects {
     this.sprites.preload('sprites/xspark1.spr')
     this.decals.prepare(replay)
     const spritePaths = new Set<string>()
-    for (const track of replay.world.values()) {
+    if (!liveUpdate) for (const track of replay.world.values()) {
       for (let i = 0; i < track.count; i++) {
         const path = replay.models.get(track.data[i * track.stride])
         if (path && /\.spr$/i.test(path)) spritePaths.add(path)

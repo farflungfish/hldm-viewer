@@ -174,6 +174,41 @@ const ROUND_MESSAGES: Record<string, string> = {
 export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) => void): Replay {
   const header = readHeader(bytes)
   const directory = readDirectory(bytes, header)
+  const parser = createReplayParser(header)
+  const reader = new ByteReader(bytes)
+  const playback = directory.find((entry) => entry.type === 1) ?? directory[directory.length - 1]
+
+  for (const entry of directory) {
+    let offset = entry.offset
+    const end = entry.offset + entry.length
+    const isPlayback = entry === playback
+    let sinceProgress = 0
+
+    while (offset < end) {
+      const frame = readFrameHeader(reader, offset)
+      const payload = frame.type === FrameType.NetMsg || frame.type === FrameType.NetMsgStart
+        ? netMsgPayload(reader, frame) : undefined
+      parser.consume(isPlayback ? frame.time : undefined, payload)
+
+      if (isPlayback && onProgress && ++sinceProgress >= 4096) {
+        sinceProgress = 0
+        onProgress({ fraction: (offset - entry.offset) / entry.length, stage: 'Decoding demo' })
+      }
+
+      const next = nextFrameOffset(reader, frame)
+      if (next < 0) break
+      offset = next
+    }
+  }
+
+  onProgress?.({ fraction: 1, stage: 'Ready' })
+  return parser.snapshot(true)
+}
+
+type ReplayHeader = ReturnType<typeof readHeader>
+
+/** The same packet state serves archived demos and the growing HLTV feed. */
+export function createReplayParser(header: ReplayHeader) {
 
   const state: ParserState = {
     hltv: false,
@@ -506,43 +541,21 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     onUserMessage: handleUserMessage
   }
 
-  const r = new ByteReader(bytes)
-  const playback = directory.find((entry) => entry.type === 1) ?? directory[directory.length - 1]
-
-  for (const entry of directory) {
-    let offset = entry.offset
-    const end = entry.offset + entry.length
-    const isPlayback = entry === playback
-    let sinceProgress = 0
-
-    while (offset < end) {
-      const frame = readFrameHeader(r, offset)
-      if (isPlayback) {
-        frameTime = frame.time
-        if (frame.time > duration) duration = frame.time
-      }
-
-      if (frame.type === FrameType.NetMsg || frame.type === FrameType.NetMsgStart) {
-        parseNetMessages(netMsgPayload(r, frame), state, sink)
-      }
-
-      if (isPlayback && onProgress && ++sinceProgress >= 4096) {
-        sinceProgress = 0
-        onProgress({ fraction: (offset - entry.offset) / entry.length, stage: 'Decoding demo' })
-      }
-
-      const next = nextFrameOffset(r, frame)
-      if (next < 0) break
-      offset = next
+  function consume(time: number | undefined, payload?: Uint8Array): void {
+    if (time !== undefined) {
+      frameTime = time
+      if (time > duration) duration = time
     }
+    if (payload) parseNetMessages(payload, state, sink)
   }
 
+  function snapshot(final = false): Replay {
   const players: ReplayPlayer[] = []
   for (const [slot, track] of playerTracks) {
     const identity = identities.get(slot)
     // The HLTV proxy occupies a player slot but never has a body to draw.
     if (!identity || identity.hltv || track.count === 0) continue
-    track.compact()
+    if (final) track.compact()
     players.push({
       slot,
       name: identity.name,
@@ -568,8 +581,6 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     world.set(entity, track)
   }
 
-  onProgress?.({ fraction: 1, stage: 'Ready' })
-
   return {
     gameDir: header.gameDir.toLowerCase(),
     mapName: header.mapName,
@@ -588,6 +599,27 @@ export function parseReplay(bytes: Uint8Array, onProgress?: (p: ParseProgress) =
     rounds,
     sounds: sounds.sort((a, b) => a.time - b.time)
   }
+  }
+
+  function discardBefore(time: number): void {
+    for (const track of playerTracks.values()) track.discardBefore(time)
+    for (const track of world.values()) track.discardBefore(time)
+    trimEvents(effects, effect => (effect.kind === 'egon' ? effect.end : effect.time) >= time - 12)
+    trimEvents(sounds, event => event.time >= time)
+    trimEvents(weaponShots, event => event.time >= time)
+    trimEvents(charges, charge => charge.end >= time)
+    trimEvents(kills, event => event.time >= time)
+    trimEvents(chat, event => event.time >= time)
+    trimEvents(rounds, event => event.time >= time)
+  }
+
+  return { consume, snapshot, discardBefore, get duration() { return duration } }
+}
+
+function trimEvents<T>(events: T[], keep: (event: T) => boolean): void {
+  let written = 0
+  for (const event of events) if (keep(event)) events[written++] = event
+  events.length = written
 }
 
 export { ENTITY_TIMEOUT }
