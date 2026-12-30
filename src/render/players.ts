@@ -152,15 +152,32 @@ export function samplePlayer(player: ReplayPlayer, time: number, out: PlayerPose
   // snapshot; interpolated the short way round the cycle it becomes the smooth
   // animation it actually is. A sequence change breaks the continuity, so hold
   // the current phase rather than sweeping across an unrelated clip.
-  const sequenceHeld = !hasNext || track.data[next + P_SEQUENCE] === track.data[base + P_SEQUENCE]
-  out.frame = sequenceHeld
-    ? lerpWrapped(track.data[base + P_FRAME], hasNext ? track.data[next + P_FRAME] : track.data[base + P_FRAME], alpha, 256)
-    : track.data[base + P_FRAME]
+  out.frame = hasNext ? sampleAnimationPhase(track, index, time) : track.data[base + P_FRAME]
   out.gaitSequence = track.data[base + P_GAIT]
   out.modelIndex = track.data[base + P_MODEL]
   out.weaponModelIndex = track.data[base + P_WEAPON_MODEL]
   out.present = true
   return out
+}
+
+function sampleAnimationPhase(track: ReplayPlayer['track'], index: number, time: number): number {
+  const frame = track.valueAt(index, P_FRAME)
+  const clip = track.valueAt(index, P_SEQUENCE)
+  const model = track.valueAt(index, P_MODEL)
+  const sameClip = (sample: number): boolean =>
+    track.valueAt(sample, P_SEQUENCE) === clip && track.valueAt(sample, P_MODEL) === model
+  let end = index + 1
+  while (end + 1 < track.count && sameClip(end) && track.valueAt(end, P_FRAME) === frame &&
+      track.times[end + 1] - track.times[index] <= POSITION_BLEND_WINDOW) end++
+  const nextFrame = track.valueAt(end, P_FRAME)
+  if (!sameClip(end) || nextFrame === frame || isPositionJump(track, index, end)) return frame
+
+  let start = index
+  while (start > 0 && track.times[end] - track.times[start - 1] <= POSITION_BLEND_WINDOW &&
+      sameClip(start - 1) && track.valueAt(start - 1, P_FRAME) === frame &&
+      !isPositionJump(track, start - 1, start)) start--
+  const span = track.times[end] - track.times[start]
+  return span > 1e-6 ? lerpWrapped(frame, nextFrame, (time - track.times[start]) / span, 256) : frame
 }
 
 /** Signed difference from `a` to `b` in degrees, taking the short way round. */
@@ -425,12 +442,10 @@ export class PlayerActor {
    * models that carry Half-Life's spine dials twist to keep facing the aim.
    */
   private updateGaitYaw(pose: PlayerPose, delta: number): number {
-    if (pose.speed < GAIT_MOVING_SPEED) {
-      this.gaitYaw = pose.yaw
-    } else {
-      const toward = shortestAngle(this.gaitYaw, pose.moveYaw)
-      this.gaitYaw += toward * Math.min(delta * GAIT_TURN_RATE, 1)
-    }
+    const moving = pose.speed >= GAIT_MOVING_SPEED
+    const target = moving ? pose.moveYaw : pose.yaw
+    const turnRate = moving ? GAIT_TURN_RATE : 24
+    this.gaitYaw += shortestAngle(this.gaitYaw, target) * (1 - Math.exp(-delta * turnRate))
 
     // Running backwards would otherwise spin the body to face away from the
     // view. The engine flips the gait by half a turn instead and lets the legs

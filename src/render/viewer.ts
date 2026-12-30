@@ -43,6 +43,7 @@ export class Viewer {
   private readonly viewCamera = new THREE.PerspectiveCamera(66, 1, 0.5, 140)
   private viewWeapon: StudioInstance | undefined
   private viewWeaponPath = ''
+  private lastViewWeaponTime = NaN
   private weaponShots: Replay["sounds"] = []
   private readonly shotsByPlayer = new Map<number, WeaponShot[]>()
   private readonly viewSprites: ReplaySprites
@@ -277,6 +278,7 @@ export class Viewer {
   /** A seek starts a fresh pose and camera shot. */
   resetMotion(): void {
     for (const actor of this.actors.values()) actor.resetMotion()
+    this.lastViewWeaponTime = NaN
     this.rig.reframe()
   }
 
@@ -368,6 +370,7 @@ export class Viewer {
     const path = held && /^models\/p_[a-z0-9_]+\.mdl$/i.test(held) ? held.replace('/p_', '/v_') : ''
     if (this.viewWeaponPath !== path) {
       this.viewWeaponPath = path
+      this.lastViewWeaponTime = NaN
       if (this.viewWeapon) {
         this.viewScene.remove(this.viewWeapon.root)
         this.viewWeapon.dispose()
@@ -423,7 +426,11 @@ export class Viewer {
         this.viewSprites.draw(`sprites/${recordedShot.flash}.spr`, new THREE.Vector3(5, -2, -27), 0, 0.23, 1 - age / 0.09)
       }
     }
-    this.viewWeapon.applyPose(sequenceIndex, frame, 0, 0)
+    const elapsed = time - this.lastViewWeaponTime
+    this.lastViewWeaponTime = time
+    // Keep recoil responsive while easing the hand pose at clip changes.
+    this.viewWeapon.applyPose(sequenceIndex, frame, 0, 0, 0.5, undefined,
+      elapsed >= 0 && elapsed <= 0.16 ? elapsed : NaN, 0.055)
     this.renderer.autoClear = false
     this.renderer.clearDepth()
     this.renderer.render(this.viewScene, this.viewCamera)
