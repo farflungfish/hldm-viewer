@@ -41,7 +41,7 @@ export interface StudioModelData {
  * Builds the shared, immutable part of a model: geometry, textures and the
  * bone hierarchy. Instances share all of it.
  */
-export function buildStudioModel(bytes: Uint8Array, textureBytes?: Uint8Array): StudioModelData {
+export function buildStudioModel(bytes: Uint8Array, textureBytes?: Uint8Array, body = 0, skinIndex = 0): StudioModelData {
   const mdl = parseMdl(bytes)
   if (!mdl.textures.length && textureBytes) {
     const companion = parseMdl(textureBytes)
@@ -58,12 +58,11 @@ export function buildStudioModel(bytes: Uint8Array, textureBytes?: Uint8Array): 
   const groups: { start: number; count: number; textureIndex: number }[] = []
   let indexCursor = 0
 
-  const skin = mdl.skinFamilies[0]
+  const skin = mdl.skinFamilies[skinIndex] ?? mdl.skinFamilies[0] ?? []
 
-  // Only the first sub-model of each body part is drawn — that is the default
-  // body configuration, which is what players always use in CS.
+  // Studio packs one bodygroup choice per part into a single integer.
   for (const part of mdl.bodyParts) {
-    const model = part.models[0]
+    const model = part.models[Math.floor(body / Math.max(part.base, 1)) % part.models.length]
     if (!model) continue
 
     for (const mesh of model.meshes) {

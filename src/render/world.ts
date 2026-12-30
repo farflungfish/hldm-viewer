@@ -1,8 +1,8 @@
 import * as THREE from 'three'
-import { P_X, P_Y, P_Z, type Replay } from '../demo/replay.ts'
+import { P_MODEL, P_X, P_Y, P_Z, type Replay } from '../demo/replay.ts'
 import type { BuiltMap } from '../bsp/scene.ts'
 import { StudioInstance } from '../mdl/model.ts'
-import { ModelLibrary } from './players.ts'
+import { ModelLibrary, type PlayerActor } from './players.ts'
 import { quakeToVector } from './coords.ts'
 
 const Z_UP = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
@@ -15,7 +15,7 @@ export class WorldEntities {
 
   constructor(private readonly library: ModelLibrary) {}
 
-  update(replay: Replay, map: BuiltMap, time: number): void {
+  update(replay: Replay, map: BuiltMap, time: number, actors: ReadonlyMap<number, PlayerActor>, firstPerson: number | null): void {
     for (const object of this.models.values()) object.root.visible = false
     for (const brush of map.brushes.values()) brush.position.set(0, 0, 0)
 
@@ -47,16 +47,28 @@ export class WorldEntities {
         continue
       }
 
+      const body = track.data[at + 11] || 0
+      const skin = track.data[at + 12] || 0
+      const attachment = track.data[at + 13] || 0
+      const actor = attachment ? actors.get(attachment) : undefined
+      if (attachment && (!actor || attachment === firstPerson)) continue
       const corpse = path.toLowerCase() === 'models/player.mdl'
-      if (!corpse && !/^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade|hornet|crossbow_bolt|v_tripmine|[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(path)) continue
+      if (!actor && !corpse && !/^models\/(?:w_[a-z0-9_]+|rpgrocket|grenade|hornet|crossbow_bolt|v_tripmine|[a-z]*gibs|gib_[a-z_]+)\.mdl$/i.test(path)) continue
       if (effects & 128) continue
       const asset = corpse ? this.corpseSkin(replay, track.times[i], x, y, z) : path
-      const key = `${entity}:${asset}`
+      const key = [entity, asset, body, skin].join(':')
       const model = this.models.get(key)
       if (!model) {
-        this.load(key, asset, corpse)
+        this.load(key, asset, corpse, body, skin)
         continue
       }
+      if (actor) {
+        model.root.position.set(0, 0, 0)
+        model.root.quaternion.identity()
+        model.root.visible = actor.attachModel(model)
+        continue
+      }
+      if (model.root.parent !== this.root) this.root.add(model.root)
       model.root.visible = true
       quakeToVector(interpolate(x, 1), interpolate(y, 2), interpolate(z, 3), model.root.position)
       model.root.rotation.set(0, THREE.MathUtils.degToRad(yaw), -THREE.MathUtils.degToRad(pitch), 'YXZ')
@@ -68,7 +80,7 @@ export class WorldEntities {
 
   private corpseSkin(replay: Replay, time: number, x: number, y: number, z: number): string {
     let nearest = 112
-    let skin = 'gordon'
+    let path = 'models/player/gordon/gordon.mdl'
     for (const player of replay.players) {
       const index = player.track.indexAt(time - 0.0001)
       if (index < 0 || time - player.track.times[index] > 2) continue
@@ -77,16 +89,18 @@ export class WorldEntities {
       const distance = Math.hypot(data[at + P_X] - x, data[at + P_Y] - y, data[at + P_Z] - z)
       if (distance < nearest && /^[a-z0-9_-]+$/i.test(player.model)) {
         nearest = distance
-        skin = player.model
+        const model = replay.models.get(data[at + P_MODEL])
+        path = model && model.toLowerCase() !== 'models/player.mdl'
+          ? model : 'models/player/' + player.model + '/' + player.model + '.mdl'
       }
     }
-    return `models/player/${skin}/${skin}.mdl`
+    return path
   }
 
-  private load(key: string, path: string, corpse: boolean): void {
+  private load(key: string, path: string, corpse: boolean, body: number, skin: number): void {
     if (this.pending.has(key)) return
     this.pending.add(key)
-    void this.library.load(path).then(async data => {
+    void this.library.load(path, body, skin).then(async data => {
       if (!data && corpse && path !== 'models/player/gordon/gordon.mdl') {
         data = await this.library.load('models/player/gordon/gordon.mdl')
       }
@@ -101,7 +115,10 @@ export class WorldEntities {
 
   dispose(): void {
     this.disposed = true
-    for (const model of this.models.values()) model.dispose()
+    for (const model of this.models.values()) {
+      model.root.removeFromParent()
+      model.dispose()
+    }
     this.models.clear()
     this.root.clear()
   }

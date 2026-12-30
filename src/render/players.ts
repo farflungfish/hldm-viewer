@@ -185,41 +185,53 @@ export function createPose(): PlayerPose {
 /** Loads and caches studio models, keyed by asset path. */
 export class ModelLibrary {
   private readonly cache = new Map<string, Promise<StudioModelData | null>>()
+  private readonly sources = new Map<string, Promise<{ model: Uint8Array; textures?: Uint8Array }>>()
   private readonly baseUrl: string
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl
   }
 
-  load(path: string): Promise<StudioModelData | null> {
+  load(path: string, body = 0, skin = 0): Promise<StudioModelData | null> {
     if (!/^models\/[a-z0-9_/-]+\.mdl$/i.test(path)) return Promise.resolve(null)
-    let pending = this.cache.get(path)
+    const key = path.toLowerCase() + ':' + body + ':' + skin
+    let pending = this.cache.get(key)
     if (!pending) {
-      pending = fetch(`${this.baseUrl}/${path}`)
-        .then(async response => {
-          const lower = path.toLowerCase()
-          if (!response.ok && lower !== path) response = await fetch(`${this.baseUrl}/${lower}`)
-          if (!response.ok) throw new Error(String(response.status))
-          return response.arrayBuffer()
-        })
-        .then(async buffer => {
-          let textures: Uint8Array | undefined
-          // Studio v10 models with zero embedded textures use a sibling T.mdl.
-          if (buffer.byteLength >= 184 && new DataView(buffer).getInt32(180, true) === 0) {
-            const stem = path.toLowerCase().slice(0, -4)
-            let response = await fetch(`${this.baseUrl}/${stem}t.mdl`)
-            if (!response.ok) response = await fetch(`${this.baseUrl}/${stem}T.mdl`)
-            if (response.ok) textures = new Uint8Array(await response.arrayBuffer())
-          }
-          return buildStudioModel(new Uint8Array(buffer), textures)
-        })
-        .catch((error) => {
-          console.warn(`Could not load model ${path}:`, error.message)
+      pending = this.source(path)
+        .then(({ model, textures }) => buildStudioModel(model, textures, body, skin))
+        .catch(error => {
+          console.warn('Could not load model ' + path + ':', error.message)
           return null
         })
-      this.cache.set(path, pending)
+      this.cache.set(key, pending)
     }
     return pending
+  }
+
+  private source(path: string): Promise<{ model: Uint8Array; textures?: Uint8Array }> {
+    const key = path.toLowerCase()
+    let source = this.sources.get(key)
+    if (!source) {
+      source = this.fetchSource(path)
+      this.sources.set(key, source)
+    }
+    return source
+  }
+
+  private async fetchSource(path: string): Promise<{ model: Uint8Array; textures?: Uint8Array }> {
+    let response = await fetch(this.baseUrl + '/' + path)
+    const lower = path.toLowerCase()
+    if (!response.ok && lower !== path) response = await fetch(this.baseUrl + '/' + lower)
+    if (!response.ok) throw new Error(String(response.status))
+    const buffer = await response.arrayBuffer()
+    const model = new Uint8Array(buffer)
+    if (buffer.byteLength >= 184 && new DataView(buffer).getInt32(180, true) === 0) {
+      const stem = this.baseUrl + '/' + path.slice(0, -4)
+      let companion = await fetch(stem + 't.mdl')
+      if (!companion.ok) companion = await fetch(stem + 'T.mdl')
+      if (companion.ok) return { model, textures: new Uint8Array(await companion.arrayBuffer()) }
+    }
+    return { model }
   }
 }
 
@@ -461,14 +473,19 @@ export class PlayerActor {
 
   private ensureModel(modelIndex: number): void {
     const halfLife = this.replay.gameDir === 'valve'
-    const path = halfLife
-      ? this.userinfoModel() ?? 'models/player/gordon/gordon.mdl'
-      : this.replay.models.get(modelIndex) ?? this.userinfoModel()
+    const recorded = this.replay.models.get(modelIndex)
+    const playerModel = this.userinfoModel()
+    const custom = recorded && recorded.toLowerCase() !== 'models/player.mdl' ? recorded : undefined
+    const path = halfLife ? custom ?? playerModel ?? 'models/player/gordon/gordon.mdl' : recorded ?? playerModel
     if (!path || path === this.currentModelPath) return
     this.currentModelPath = path
 
     void this.library.load(path).then(async (data) => {
-      if (!data && halfLife && path !== 'models/player/gordon/gordon.mdl' && this.currentModelPath === path) {
+      if (!data && halfLife && playerModel && playerModel !== path && this.currentModelPath === path) {
+        data = await this.library.load(playerModel)
+      }
+      if (!data && halfLife && path !== 'models/player/gordon/gordon.mdl' &&
+          playerModel !== 'models/player/gordon/gordon.mdl' && this.currentModelPath === path) {
         data = await this.library.load('models/player/gordon/gordon.mdl')
       }
       if (!data || this.currentModelPath !== path) return
@@ -480,6 +497,13 @@ export class PlayerActor {
       this.body.add(this.instance.root)
       this.fallback.visible = false
     })
+  }
+
+  attachModel(attachment: StudioInstance): boolean {
+    if (!this.root.visible || !this.instance) return false
+    if (attachment.root.parent !== this.body) this.body.add(attachment.root)
+    attachment.followSkeleton(this.instance)
+    return true
   }
 
   /**

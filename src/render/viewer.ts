@@ -316,7 +316,9 @@ export class Viewer {
       }
     }
 
-    if (this.replay && this.map) this.world.update(this.replay, this.map, time)
+    if (this.replay && this.map) {
+      this.world.update(this.replay, this.map, time, this.actors, this.rig.mode === 'eye' ? this.followSlot : null)
+    }
     this.relightOnePlayer(present)
 
     // In eye mode the followed player's own model would fill the screen.
